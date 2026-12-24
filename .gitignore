@@ -1,0 +1,14 @@
+.env
+credentials.json
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.backup_state.json
+__pycache__/
+*.pyc
+venv/
+.venv/
+*.zip
+*.log
