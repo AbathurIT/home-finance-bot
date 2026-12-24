@@ -29,7 +29,7 @@ Self-hosted семейный Telegram-бот (`aiogram 3`, SQLite, Google Sheets
 * **Эксплуатация:** `/help`, `/status` (пинг Sheets/Calendar, целостность БД, диск, RAM, бэкапы), `/admin` (режим техработ, генерация стартового баннера и анонсы релизов), умные ночные бэкапы.
 
 <p align="center">
-  <img src="assets/bot-ui.png" alt="Интерфейс бота и карточка траты" width="46%" />
+  <img src="assets/bot-ui.jpeg" alt="Интерфейс бота и карточка траты" width="46%" />
   <img src="assets/google-access.jpeg" alt="Настройка доступа в Google Таблице и Календаре" width="46%" />
 </p>
 
