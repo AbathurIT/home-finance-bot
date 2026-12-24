@@ -50,6 +50,10 @@ cd home-finance-bot && docker compose up -d --build
 docker compose logs -f
 ```
 
+<p align="center">
+  <img src="assets/terminal-status.png" alt="Docker check_setup.py, docker compose ps and /status reply" width="850" />
+</p>
+
 ### Основные команды
 | Команда / формат | Описание |
 | :--- | :--- |
@@ -97,6 +101,9 @@ Then:
 ```bash
 cd home-finance-bot && docker compose up -d --build
 ```
+<p align="center">
+  <img src="assets/terminal-status.png" alt="Docker check_setup.py, docker compose ps and /status reply" width="850" />
+</p>
 
 ### Configuration & Security
 * All settings live in `.env` (supports both IDs and full URLs for Google Sheets/Calendar).
