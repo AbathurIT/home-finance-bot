@@ -51,7 +51,7 @@ docker compose logs -f
 ```
 
 <p align="center">
-  <img src="assets/terminal-status.png" alt="Docker check_setup.py, docker compose ps and /status reply" width="850" />
+  <img src="assets/terminal-status.jpeg" alt="Docker check_setup.py, docker compose ps and /status reply" width="850" />
 </p>
 
 ### Основные команды
