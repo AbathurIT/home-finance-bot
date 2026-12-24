@@ -1,7 +1,7 @@
 # Home Finance Bot
 
 <p align="center">
-  <img src="assets/banner.png" alt="Home Finance Bot v0.3.0-beta banner" width="850" />
+  <img src="assets/banner.jpeg" alt="Home Finance Bot v0.3.0-beta banner" width="850" />
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@ Self-hosted семейный Telegram-бот (`aiogram 3`, SQLite, Google Sheets
 
 <p align="center">
   <img src="assets/bot-ui.png" alt="Интерфейс бота и карточка траты" width="46%" />
-  <img src="assets/google-access.png" alt="Настройка доступа в Google Таблице и Календаре" width="46%" />
+  <img src="assets/google-access.jpeg" alt="Настройка доступа в Google Таблице и Календаре" width="46%" />
 </p>
 
 ### Установка одной строкой (Ubuntu / Debian)
