@@ -15,6 +15,8 @@ from scheduler import (
     sync_manual_wishes,
     check_wish_timers,
     check_payment_reminders,
+    check_warranty_reminders,
+    check_home_to_reminders,
     check_birthday_reminders,
     check_db_cleanup,
     check_doc_deadline_reminders,
@@ -23,6 +25,7 @@ from scheduler import (
     send_monthly_report,
     check_daily_backup,
     check_note_reminders,
+    check_morning_digest,
     check_medicine_alerts,
     check_med_course_reminders,
     check_goal_habit_reminders,
@@ -44,6 +47,13 @@ from handlers.docs import router as docs_router
 from handlers.birthdays import router as birthdays_router
 from handlers.system import router as system_router
 from handlers.admin import router as admin_router, MaintenanceMiddleware
+from handlers.digest import router as digest_router
+from handlers.menu import router as menu_router
+from handlers.home_info import router as home_info_router
+from handlers.maintenance import router as maintenance_router
+from handlers.checklists import router as checklists_router
+from handlers.warranties import router as warranties_router
+from handlers.hubs import router as hubs_router
 from handlers.expenses import router as expenses_router
 
 logging.basicConfig(level=logging.INFO)
@@ -55,11 +65,10 @@ dp = Dispatcher()
 def get_main_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="💸 Траты"), KeyboardButton(text="💰 Зарплата")],
-            [KeyboardButton(text="🏦 Накопления"), KeyboardButton(text="✈️ Отпуск")],
-            [KeyboardButton(text="🛍 Желаемые покупки"), KeyboardButton(text="📅 Календарь платежей")],
-            [KeyboardButton(text="📊 Сводка бюджета"), KeyboardButton(text="📝 Заметки")],
-            [KeyboardButton(text="💊 Лекарства"), KeyboardButton(text="🎯 Цели на год")],
+            [KeyboardButton(text="💸 Траты"), KeyboardButton(text="☀️ Сводка дня")],
+            [KeyboardButton(text="📊 Сводка бюджета"), KeyboardButton(text="🛒 Покупки и меню")],
+            [KeyboardButton(text="💰 Финансы"), KeyboardButton(text="🏠 Дом и быт")],
+            [KeyboardButton(text="📝 Заметки"), KeyboardButton(text="💊 Лекарства")],
         ],
         resize_keyboard=True,
     )
@@ -103,6 +112,13 @@ dp.include_router(system_router)
 dp.message.middleware(MaintenanceMiddleware())
 dp.callback_query.middleware(MaintenanceMiddleware())
 dp.include_router(admin_router)
+dp.include_router(digest_router)
+dp.include_router(menu_router)
+dp.include_router(home_info_router)
+dp.include_router(maintenance_router)
+dp.include_router(checklists_router)
+dp.include_router(warranties_router)
+dp.include_router(hubs_router)
 dp.include_router(expenses_router)  # Всегда последним из-за быстрого ввода текстом
 
 
@@ -113,6 +129,8 @@ async def main():
     scheduler.add_job(sync_manual_wishes, "interval", minutes=10, args=[bot])
     scheduler.add_job(check_wish_timers, "interval", hours=1, args=[bot])
     scheduler.add_job(check_payment_reminders, "interval", hours=1, args=[bot])
+    scheduler.add_job(check_warranty_reminders, "interval", hours=1, args=[bot])
+    scheduler.add_job(check_home_to_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_birthday_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_db_cleanup, "interval", hours=1, args=[bot])
     scheduler.add_job(check_doc_deadline_reminders, "interval", hours=1, args=[bot])
@@ -121,6 +139,7 @@ async def main():
     scheduler.add_job(send_monthly_report, "interval", hours=1, args=[bot])
     scheduler.add_job(check_daily_backup, "interval", hours=1, args=[bot])
     scheduler.add_job(check_note_reminders, "interval", minutes=1, args=[bot])
+    scheduler.add_job(check_morning_digest, "interval", minutes=1, args=[bot])
     scheduler.add_job(check_medicine_alerts, "interval", hours=1, args=[bot])
     scheduler.add_job(check_med_course_reminders, "interval", minutes=1, args=[bot])
     scheduler.add_job(check_goal_habit_reminders, "interval", minutes=1, args=[bot])
@@ -131,13 +150,16 @@ async def main():
     try:
         await bot.set_my_commands([
             BotCommand(command="start", description="Главное меню кнопок"),
-            BotCommand(command="help", description="Шпаргалка по всем командам"),
-            BotCommand(command="status", description="Статус систем, БД и бэкапов"),
-            BotCommand(command="admin", description="Админ-панель и техработы"),
-            BotCommand(command="buy", description="Общий список покупок"),
-            BotCommand(command="meters", description="Показания счётчиков (ЖКХ)"),
-            BotCommand(command="docs", description="Документы и регулярные сроки"),
-            BotCommand(command="birthdays", description="Дни рождения и идеи подарков"),
+            BotCommand(command="today", description="☀️ Утренняя сводка дня"),
+            BotCommand(command="buy", description="🛒 Список покупок"),
+            BotCommand(command="menu", description="🍳 Меню на неделю и блюда"),
+            BotCommand(command="home", description="📌 Паспорт дома и размеры"),
+            BotCommand(command="meters", description="💧 Показания счётчиков ЖКХ"),
+            BotCommand(command="docs", description="📑 Документы и сроки"),
+            BotCommand(command="birthdays", description="🎂 Дни рождения и подарки"),
+            BotCommand(command="help", description="📖 Шпаргалка по командам"),
+            BotCommand(command="status", description="🩺 Статус систем и БД"),
+            BotCommand(command="admin", description="🛡 Админ-панель"),
         ])
     except Exception as e:
         logging.warning(f"Не удалось зарегистрировать меню команд: {e}")

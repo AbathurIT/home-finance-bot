@@ -3,11 +3,15 @@ from datetime import datetime
 
 import os
 from config import DATA_DIR
+
 DB_PATH = os.path.join(DATA_DIR, "bot_data.db")
 
 
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL;")
+        await db.execute("PRAGMA synchronous=NORMAL;")
+        await db.execute("PRAGMA busy_timeout=5000;")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS wishes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4247,3 +4251,987 @@ async def set_maintenance_state(enabled: bool, kind: str = "maintenance", messag
     await set_maintenance_value("maint_kind", kind.strip() or "maintenance")
     await set_maintenance_value("maint_message", message.strip())
     await set_maintenance_value("maint_updated_at", datetime.now().isoformat())
+
+
+# ================= УТРЕННИЙ ДАЙДЖЕСТ И МЕНЮ НА НЕДЕЛЮ =================
+
+async def init_digest_and_menu_tables():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS digest_settings (
+                user_id INTEGER PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                hour INTEGER NOT NULL DEFAULT 8,
+                minute INTEGER NOT NULL DEFAULT 30,
+                last_sent_date TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS family_dishes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'Ужин',
+                ingredients TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                added_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS weekly_menu (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                week_key TEXT NOT NULL,
+                day_idx INTEGER NOT NULL DEFAULT -1,
+                dish_id INTEGER NOT NULL,
+                added_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.commit()
+
+
+async def get_digest_setting(user_id: int) -> dict:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM digest_settings WHERE user_id = ?",
+            (int(user_id),),
+        )
+        row = await cur.fetchone()
+        if row:
+            return dict(row)
+        await db.execute(
+            "INSERT OR IGNORE INTO digest_settings (user_id, enabled, hour, minute) VALUES (?, 1, 8, 30)",
+            (int(user_id),),
+        )
+        await db.commit()
+    return {"user_id": int(user_id), "enabled": 1, "hour": 8, "minute": 30, "last_sent_date": None}
+
+
+async def update_digest_setting(
+    user_id: int,
+    enabled: bool | None = None,
+    hour: int | None = None,
+    minute: int | None = None,
+) -> dict:
+    cur_st = await get_digest_setting(user_id)
+    new_en = int(enabled) if enabled is not None else int(cur_st["enabled"])
+    new_h = max(5, min(12, int(hour))) if hour is not None else int(cur_st["hour"])
+    new_m = max(0, min(59, int(minute))) if minute is not None else int(cur_st["minute"])
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE digest_settings
+            SET enabled = ?, hour = ?, minute = ?
+            WHERE user_id = ?
+            """,
+            (new_en, new_h, new_m, int(user_id)),
+        )
+        await db.commit()
+    return await get_digest_setting(user_id)
+
+
+async def mark_digest_sent(user_id: int, date_iso: str):
+    await get_digest_setting(user_id)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE digest_settings SET last_sent_date = ? WHERE user_id = ?",
+            (date_iso, int(user_id)),
+        )
+        await db.commit()
+
+
+# --- Блюда и план меню на неделю ---
+
+async def add_family_dish(
+    name: str,
+    category: str,
+    ingredients: str,
+    added_by: int,
+    note: str = "",
+) -> int:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO family_dishes (name, category, ingredients, note, added_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                name.strip(),
+                (category or "Ужин").strip(),
+                (ingredients or "").strip(),
+                (note or "").strip(),
+                int(added_by),
+                datetime.now().isoformat(),
+            ),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_family_dishes(category: str | None = None) -> list[dict]:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        if category and category != "all":
+            cur = await db.execute(
+                "SELECT * FROM family_dishes WHERE category = ? ORDER BY name ASC",
+                (category,),
+            )
+        else:
+            cur = await db.execute("SELECT * FROM family_dishes ORDER BY category ASC, name ASC")
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_family_dish_by_id(dish_id: int) -> dict | None:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM family_dishes WHERE id = ?", (int(dish_id),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def update_family_dish_ingredients(dish_id: int, ingredients: str) -> dict | None:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE family_dishes SET ingredients = ? WHERE id = ?",
+            ((ingredients or "").strip(), int(dish_id)),
+        )
+        await db.commit()
+    return await get_family_dish_by_id(dish_id)
+
+
+async def delete_family_dish(dish_id: int) -> dict | None:
+    dish = await get_family_dish_by_id(dish_id)
+    if not dish:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM weekly_menu WHERE dish_id = ?", (int(dish_id),))
+        await db.execute("DELETE FROM family_dishes WHERE id = ?", (int(dish_id),))
+        await db.commit()
+    return dish
+
+
+async def add_dish_to_weekly_menu(
+    week_key: str,
+    dish_id: int,
+    added_by: int,
+    day_idx: int = -1,
+) -> int:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO weekly_menu (week_key, day_idx, dish_id, added_by, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (week_key, int(day_idx), int(dish_id), int(added_by), datetime.now().isoformat()),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_weekly_menu_entries(week_key: str) -> list[dict]:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            """
+            SELECT w.id AS entry_id, w.week_key, w.day_idx, w.dish_id,
+                   d.name, d.category, d.ingredients, d.note
+            FROM weekly_menu w
+            JOIN family_dishes d ON d.id = w.dish_id
+            WHERE w.week_key = ?
+            ORDER BY CASE WHEN w.day_idx < 0 THEN 99 ELSE w.day_idx END ASC, w.id ASC
+            """,
+            (week_key,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def remove_weekly_menu_entry(entry_id: int) -> bool:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM weekly_menu WHERE id = ?", (int(entry_id),))
+        await db.commit()
+        return (cur.rowcount or 0) > 0
+
+
+async def clear_weekly_menu(week_key: str) -> int:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM weekly_menu WHERE week_key = ?", (week_key,))
+        await db.commit()
+        return int(cur.rowcount or 0)
+
+
+# ================= ПАСПОРТ ДОМА, РАЗМЕРЫ СЕМЬИ И БЫТОВОЕ ТО =================
+
+async def init_home_and_to_tables():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS home_info (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL DEFAULT 'home',
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                added_by INTEGER,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS family_sizes (
+                profile TEXT PRIMARY KEY,
+                height TEXT NOT NULL DEFAULT '',
+                foot_cm TEXT NOT NULL DEFAULT '',
+                clothes TEXT NOT NULL DEFAULT '',
+                shoes TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                remind_days INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                last_reminded_at TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS home_to_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '🔧',
+                interval_days INTEGER NOT NULL DEFAULT 60,
+                last_done_date TEXT,
+                next_due_date TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS home_to_alerts (
+                alert_key TEXT PRIMARY KEY,
+                sent_at TEXT NOT NULL
+            )
+        """)
+        await db.commit()
+
+
+# --- Паспорт дома ---
+
+async def add_home_info(category: str, title: str, content: str, added_by: int) -> int:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO home_info (category, title, content, added_by, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                (category or "home").strip(),
+                title.strip()[:80],
+                content.strip()[:1000],
+                int(added_by),
+                datetime.now().isoformat(),
+            ),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_home_info_list(category: str | None = None, search: str | None = None) -> list[dict]:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        if category and category != "all":
+            cur = await db.execute(
+                "SELECT * FROM home_info WHERE category = ? ORDER BY title ASC, id DESC",
+                (category,),
+            )
+        else:
+            cur = await db.execute("SELECT * FROM home_info ORDER BY category ASC, title ASC, id DESC")
+        rows = [dict(r) for r in await cur.fetchall()]
+
+    if search:
+        tokens = [t.lower().replace("ё", "е") for t in search.strip().split() if t.strip()]
+        rows = [
+            r for r in rows
+            if all(
+                tok in f"{r['title']} {r['content']}".lower().replace("ё", "е")
+                for tok in tokens
+            )
+        ]
+    return rows
+
+
+async def get_home_info_by_id(info_id: int) -> dict | None:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM home_info WHERE id = ?", (int(info_id),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def update_home_info_content(info_id: int, content: str) -> dict | None:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE home_info SET content = ?, updated_at = ? WHERE id = ?",
+            (content.strip()[:1000], datetime.now().isoformat(), int(info_id)),
+        )
+        await db.commit()
+    return await get_home_info_by_id(info_id)
+
+
+async def delete_home_info(info_id: int) -> dict | None:
+    item = await get_home_info_by_id(info_id)
+    if not item:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM home_info WHERE id = ?", (int(info_id),))
+        await db.commit()
+    return item
+
+
+# --- Размеры семьи ---
+
+async def get_family_size(profile: str) -> dict | None:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM family_sizes WHERE profile = ?", (profile.strip(),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def get_all_family_sizes() -> list[dict]:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM family_sizes ORDER BY profile ASC")
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def upsert_family_size_field(profile: str, field: str, value) -> dict:
+    if field not in ("height", "foot_cm", "clothes", "shoes", "note", "remind_days"):
+        raise ValueError("Недопустимое поле размера")
+    await init_home_and_to_tables()
+    now_iso = datetime.now().isoformat()
+    cur_rec = await get_family_size(profile)
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not cur_rec:
+            await db.execute(
+                "INSERT INTO family_sizes (profile, updated_at) VALUES (?, ?)",
+                (profile.strip(), now_iso),
+            )
+        val = int(value) if field == "remind_days" else str(value or "").strip()[:120]
+        await db.execute(
+            f"UPDATE family_sizes SET {field} = ?, updated_at = ? WHERE profile = ?",
+            (val, now_iso, profile.strip()),
+        )
+        await db.commit()
+    return await get_family_size(profile)
+
+
+async def mark_size_reminded(profile: str):
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE family_sizes SET last_reminded_at = ? WHERE profile = ?",
+            (datetime.now().isoformat(), profile.strip()),
+        )
+        await db.commit()
+
+
+# --- Мелкое бытовое ТО ---
+
+async def add_home_to_task(
+    title: str,
+    interval_days: int,
+    created_by: int,
+    icon: str = "🔧",
+    note: str = "",
+    start_from_today: bool = True,
+) -> int:
+    from datetime import date, timedelta
+    await init_home_and_to_tables()
+    today = date.today()
+    iv = max(1, min(1825, int(interval_days)))
+    if start_from_today:
+        last_done = today.isoformat()
+        next_due = (today + timedelta(days=iv)).isoformat()
+    else:
+        last_done = None
+        next_due = today.isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO home_to_tasks
+                (title, icon, interval_days, last_done_date, next_due_date, note, is_active, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                title.strip()[:80],
+                (icon or "🔧").strip(),
+                iv,
+                last_done,
+                next_due,
+                (note or "").strip()[:200],
+                int(created_by),
+                datetime.now().isoformat(),
+            ),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_home_to_tasks(only_active: bool = True) -> list[dict]:
+    await init_home_and_to_tables()
+    where_sql = "WHERE is_active = 1" if only_active else ""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            f"SELECT * FROM home_to_tasks {where_sql} ORDER BY next_due_date ASC, id ASC"
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_home_to_task_by_id(task_id: int) -> dict | None:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM home_to_tasks WHERE id = ?", (int(task_id),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def complete_home_to_task(task_id: int) -> dict | None:
+    """Отмечает ТО выполненным сегодня и сдвигает next_due_date на interval_days от сегодняшней даты."""
+    from datetime import date, timedelta
+    task = await get_home_to_task_by_id(task_id)
+    if not task:
+        return None
+    today = date.today()
+    next_due = (today + timedelta(days=int(task["interval_days"]))).isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE home_to_tasks
+            SET last_done_date = ?, next_due_date = ?
+            WHERE id = ?
+            """,
+            (today.isoformat(), next_due, int(task_id)),
+        )
+        await db.commit()
+    return await get_home_to_task_by_id(task_id)
+
+
+async def update_home_to_interval(task_id: int, new_days: int) -> dict | None:
+    from datetime import date, timedelta
+    task = await get_home_to_task_by_id(task_id)
+    if not task:
+        return None
+    iv = max(1, min(1825, int(new_days)))
+    base = date.fromisoformat(task["last_done_date"]) if task.get("last_done_date") else date.today()
+    next_due = (base + timedelta(days=iv)).isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE home_to_tasks SET interval_days = ?, next_due_date = ? WHERE id = ?",
+            (iv, next_due, int(task_id)),
+        )
+        await db.commit()
+    return await get_home_to_task_by_id(task_id)
+
+
+async def delete_home_to_task(task_id: int) -> dict | None:
+    task = await get_home_to_task_by_id(task_id)
+    if not task:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM home_to_tasks WHERE id = ?", (int(task_id),))
+        await db.commit()
+    return task
+
+
+async def is_home_to_alert_sent(alert_key: str) -> bool:
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT 1 FROM home_to_alerts WHERE alert_key = ?", (alert_key,))
+        return (await cur.fetchone()) is not None
+
+
+async def mark_home_to_alert_sent(alert_key: str):
+    await init_home_and_to_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO home_to_alerts (alert_key, sent_at) VALUES (?, ?)",
+            (alert_key, datetime.now().isoformat()),
+        )
+        await db.commit()
+
+
+# ================= МНОГОРАЗОВЫЕ ЧЕК-ЛИСТЫ И ГАРАНТИИ НА ТЕХНИКУ =================
+
+async def init_checklists_and_warranties_tables():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS checklists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '🧳',
+                created_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS checklist_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                checklist_id INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                is_checked INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS warranties (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                purchase_date TEXT NOT NULL,
+                warranty_months INTEGER NOT NULL DEFAULT 12,
+                expiry_date TEXT NOT NULL,
+                store TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS warranty_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                warranty_id INTEGER NOT NULL,
+                file_id TEXT NOT NULL,
+                file_type TEXT NOT NULL DEFAULT 'photo',
+                caption TEXT NOT NULL DEFAULT '',
+                added_by INTEGER,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS warranty_alerts (
+                alert_key TEXT PRIMARY KEY,
+                sent_at TEXT NOT NULL
+            )
+        """)
+        await db.commit()
+
+
+# --- Чек-листы ---
+
+async def create_checklist(title: str, items: list[str], created_by: int, icon: str = "🧳") -> int:
+    await init_checklists_and_warranties_tables()
+    now_iso = datetime.now().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "INSERT INTO checklists (title, icon, created_by, created_at) VALUES (?, ?, ?, ?)",
+            (title.strip()[:80], (icon or "🧳").strip(), int(created_by), now_iso),
+        )
+        cid = int(cur.lastrowid)
+        for idx, text in enumerate(items, start=1):
+            clean = text.strip()[:90]
+            if clean:
+                await db.execute(
+                    "INSERT INTO checklist_items (checklist_id, text, is_checked, sort_order) VALUES (?, ?, 0, ?)",
+                    (cid, clean, idx),
+                )
+        await db.commit()
+        return cid
+
+
+async def get_checklists_with_counts() -> list[dict]:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            """
+            SELECT c.*,
+                   COUNT(i.id) AS total_items,
+                   SUM(CASE WHEN i.is_checked = 1 THEN 1 ELSE 0 END) AS done_items
+            FROM checklists c
+            LEFT JOIN checklist_items i ON i.checklist_id = c.id
+            GROUP BY c.id
+            ORDER BY c.id ASC
+            """
+        )
+        out = []
+        for r in await cur.fetchall():
+            d = dict(r)
+            d["total_items"] = int(d.get("total_items") or 0)
+            d["done_items"] = int(d.get("done_items") or 0)
+            out.append(d)
+        return out
+
+
+async def get_checklist_by_id(checklist_id: int) -> dict | None:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM checklists WHERE id = ?", (int(checklist_id),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def get_checklist_items(checklist_id: int) -> list[dict]:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM checklist_items WHERE checklist_id = ? ORDER BY sort_order ASC, id ASC",
+            (int(checklist_id),),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def add_checklist_items_bulk(checklist_id: int, texts: list[str]) -> int:
+    await init_checklists_and_warranties_tables()
+    clean = [t.strip()[:90] for t in texts if t and t.strip()]
+    if not clean:
+        return 0
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) FROM checklist_items WHERE checklist_id = ?",
+            (int(checklist_id),),
+        )
+        order = int((await cur.fetchone())[0] or 0)
+        for t in clean:
+            order += 1
+            await db.execute(
+                "INSERT INTO checklist_items (checklist_id, text, is_checked, sort_order) VALUES (?, ?, 0, ?)",
+                (int(checklist_id), t, order),
+            )
+        await db.commit()
+    return len(clean)
+
+
+async def toggle_checklist_item(item_id: int) -> dict | None:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM checklist_items WHERE id = ?", (int(item_id),))
+        row = await cur.fetchone()
+        if not row:
+            return None
+        new_val = 0 if int(row["is_checked"] or 0) == 1 else 1
+        await db.execute(
+            "UPDATE checklist_items SET is_checked = ? WHERE id = ?",
+            (new_val, int(item_id)),
+        )
+        await db.commit()
+        cur2 = await db.execute("SELECT * FROM checklist_items WHERE id = ?", (int(item_id),))
+        return dict(await cur2.fetchone())
+
+
+async def reset_checklist_items(checklist_id: int):
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE checklist_items SET is_checked = 0 WHERE checklist_id = ?",
+            (int(checklist_id),),
+        )
+        await db.commit()
+
+
+async def delete_checklist_item(item_id: int) -> dict | None:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM checklist_items WHERE id = ?", (int(item_id),))
+        row = await cur.fetchone()
+        if not row:
+            return None
+        await db.execute("DELETE FROM checklist_items WHERE id = ?", (int(item_id),))
+        await db.commit()
+        return dict(row)
+
+
+async def delete_checklist(checklist_id: int) -> dict | None:
+    cl = await get_checklist_by_id(checklist_id)
+    if not cl:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM checklist_items WHERE checklist_id = ?", (int(checklist_id),))
+        await db.execute("DELETE FROM checklists WHERE id = ?", (int(checklist_id),))
+        await db.commit()
+    return cl
+
+
+# --- Гарантии на технику ---
+
+async def add_warranty(
+    title: str,
+    purchase_date: str,
+    warranty_months: int,
+    expiry_date: str,
+    store: str,
+    note: str,
+    created_by: int,
+) -> int:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO warranties
+                (title, purchase_date, warranty_months, expiry_date, store, note, status, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+            """,
+            (
+                title.strip()[:90],
+                purchase_date,
+                max(1, int(warranty_months)),
+                expiry_date,
+                (store or "").strip()[:80],
+                (note or "").strip()[:300],
+                int(created_by),
+                datetime.now().isoformat(),
+            ),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_warranties(only_active: bool = True) -> list[dict]:
+    await init_checklists_and_warranties_tables()
+    where_sql = "WHERE status = 'active'" if only_active else "WHERE status != 'deleted'"
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(f"SELECT * FROM warranties {where_sql} ORDER BY expiry_date ASC, id DESC")
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_warranty_by_id(warranty_id: int) -> dict | None:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM warranties WHERE id = ? AND status != 'deleted'",
+            (int(warranty_id),),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def delete_warranty(warranty_id: int) -> dict | None:
+    w = await get_warranty_by_id(warranty_id)
+    if not w:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE warranties SET status = 'deleted' WHERE id = ?", (int(warranty_id),))
+        await db.execute("DELETE FROM warranty_files WHERE warranty_id = ?", (int(warranty_id),))
+        await db.commit()
+    return w
+
+
+async def add_warranty_file(warranty_id: int, file_id: str, file_type: str, caption: str, added_by: int) -> int:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            INSERT INTO warranty_files (warranty_id, file_id, file_type, caption, added_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (int(warranty_id), file_id.strip(), file_type.strip(), (caption or "").strip()[:180], int(added_by), datetime.now().isoformat()),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_warranty_files(warranty_id: int) -> list[dict]:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM warranty_files WHERE warranty_id = ? ORDER BY id ASC", (int(warranty_id),))
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_warranty_file_by_id(file_row_id: int) -> dict | None:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM warranty_files WHERE id = ?", (int(file_row_id),))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def delete_warranty_file(file_row_id: int) -> dict | None:
+    f_row = await get_warranty_file_by_id(file_row_id)
+    if not f_row:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM warranty_files WHERE id = ?", (int(file_row_id),))
+        await db.commit()
+    return f_row
+
+
+async def is_warranty_alert_sent(alert_key: str) -> bool:
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT 1 FROM warranty_alerts WHERE alert_key = ?", (alert_key,))
+        return (await cur.fetchone()) is not None
+
+
+async def mark_warranty_alert_sent(alert_key: str):
+    await init_checklists_and_warranties_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO warranty_alerts (alert_key, sent_at) VALUES (?, ?)",
+            (alert_key, datetime.now().isoformat()),
+        )
+        await db.commit()
+
+
+# ================= АВТОПАМЯТЬ КАТЕГОРИЙ ТРАТ (v0.5.0) =================
+
+_MEM_STOP_WORDS = {
+    "на", "по", "за", "из", "от", "до", "для", "без", "при", "под", "над", "про",
+    "карта", "картой", "карту", "кредитка", "кредиткой", "кредитку", "нал", "наличные",
+    "сбп", "перевод", "альфа", "тбанк", "тинькофф", "тиньк", "руб", "рублей", "рубля",
+    "сегодня", "вчера", "потратил", "потратила", "купил", "купила", "оплатил", "оплатила",
+}
+
+
+async def init_expense_memory_table():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS expense_category_memory (
+                keyword TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                hits INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        await db.commit()
+
+
+def _extract_memory_keys(desc: str) -> list[str]:
+    import re
+    clean = re.sub(r"[^\wа-яА-ЯёЁ\s-]", " ", (desc or "").lower().replace("ё", "е"))
+    tokens = [t.strip("-") for t in clean.split() if len(t.strip("-")) >= 3]
+    tokens = [t for t in tokens if not t.isdigit() and t not in _MEM_STOP_WORDS]
+    keys = []
+    if 1 <= len(tokens) <= 2:
+        phrase = " ".join(tokens)
+        keys.append(phrase)
+    for t in tokens:
+        if t not in keys:
+            keys.append(t)
+    return keys[:5]
+
+
+async def record_expense_category_memory(desc: str, category: str):
+    if not desc or not category:
+        return
+    keys = _extract_memory_keys(desc)
+    if not keys:
+        return
+    await init_expense_memory_table()
+    now_iso = datetime.now().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        for k in keys:
+            await db.execute(
+                """
+                INSERT INTO expense_category_memory (keyword, category, hits, updated_at)
+                VALUES (?, ?, 1, ?)
+                ON CONFLICT(keyword) DO UPDATE SET
+                    category = excluded.category,
+                    hits = CASE WHEN expense_category_memory.category = excluded.category
+                                THEN expense_category_memory.hits + 1
+                                ELSE 1 END,
+                    updated_at = excluded.updated_at
+                """,
+                (k, category.strip(), now_iso),
+            )
+        await db.commit()
+
+
+async def guess_category_from_memory(text: str, valid_categories: list[str]) -> str | None:
+    keys = _extract_memory_keys(text)
+    if not keys or not valid_categories:
+        return None
+    await init_expense_memory_table()
+    valid_set = set(valid_categories)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        placeholders = ",".join("?" for _ in keys)
+        cur = await db.execute(
+            f"""
+            SELECT keyword, category, hits
+            FROM expense_category_memory
+            WHERE keyword IN ({placeholders})
+            ORDER BY LENGTH(keyword) DESC, hits DESC
+            """,
+            tuple(keys),
+        )
+        for r in await cur.fetchall():
+            if r["category"] in valid_set:
+                return str(r["category"])
+    return None
+
+
+async def get_top_expense_categories(valid_categories: list[str], limit: int = 8) -> list[str]:
+    if not valid_categories:
+        return []
+    await init_expense_memory_table()
+    valid_set = set(valid_categories)
+    ranked: list[str] = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """
+            SELECT category, SUM(hits) AS total_hits
+            FROM expense_category_memory
+            GROUP BY category
+            ORDER BY total_hits DESC
+            """
+        )
+        for row in await cur.fetchall():
+            cat = str(row[0])
+            if cat in valid_set and cat not in ranked:
+                ranked.append(cat)
+
+    # Добиваем до limit базовыми популярными категориями из списка таблицы
+    default_priority = [
+        "Продукты питания", "Кафе и обеды", "Транспорт и авто", "Одежда и покупки",
+        "Здоровье и аптека", "Дом", "Развлечения и отдых", "Коммунальные платежи",
+    ]
+    for c in default_priority + valid_categories:
+        if c in valid_set and c not in ranked:
+            ranked.append(c)
+        if len(ranked) >= limit:
+            break
+    return ranked[:limit]
+
+
+async def update_family_dish_note(dish_id: int, note: str) -> dict | None:
+    await init_digest_and_menu_tables()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE family_dishes SET note = ? WHERE id = ?",
+            ((note or "").strip()[:1000], int(dish_id)),
+        )
+        await db.commit()
+    return await get_family_dish_by_id(dish_id)
+
+
+async def search_family_dishes(query: str) -> list[dict]:
+    all_dishes = await get_family_dishes()
+    tokens = [t.lower().replace("ё", "е") for t in (query or "").strip().split() if t.strip()]
+    if not tokens:
+        return all_dishes
+    res = []
+    for d in all_dishes:
+        hay = f"{d.get('name', '')} {d.get('category', '')} {d.get('ingredients', '')} {d.get('note', '')}".lower().replace("ё", "е")
+        if all(tok in hay for tok in tokens):
+            res.append(d)
+    return res

@@ -16,6 +16,7 @@ from aiogram.types import (
 )
 
 from backup_utils import build_full_backup_archive
+from loader import LiveLoader
 from charts import build_expenses_pie_chart, build_budget_bar_chart
 from config import ALLOWED_USER_IDS
 from database import (
@@ -297,15 +298,13 @@ def get_search_result_kb() -> InlineKeyboardMarkup:
 @router.message(F.text == "📊 Сводка бюджета")
 async def show_summary(message: Message, state: FSMContext):
     await state.clear()
-    data, daily = await asyncio.gather(
-        asyncio.to_thread(sheets_client.get_budget_summary),
-        asyncio.to_thread(sheets_client.get_daily_budget_allowance),
-    )
-    await message.answer(
-        render_main_summary(data, daily),
-        reply_markup=get_summary_kb("main"),
-        parse_mode="HTML",
-    )
+    steps = ["Читаю лист «Общие расходы»", "Считаю дневной лимит", "Формирую сводку"]
+    async with LiveLoader(message, "Загружаю сводку бюджета", steps) as ldr:
+        data, daily = await asyncio.gather(
+            asyncio.to_thread(sheets_client.get_budget_summary),
+            asyncio.to_thread(sheets_client.get_daily_budget_allowance),
+        )
+        await ldr.finish(render_main_summary(data, daily), reply_markup=get_summary_kb("main"))
 
 
 @router.callback_query(F.data.startswith("sum:view:"))
@@ -827,13 +826,10 @@ async def process_search_fsm(message: Message, state: FSMContext):
         return
 
     await state.clear()
-    wait_msg = await message.answer("🔎 Ищу в таблицах «Траты» и «Архив трат»...")
-    res = await asyncio.to_thread(sheets_client.search_expenses, query)
-    await wait_msg.edit_text(
-        format_search_results(res),
-        reply_markup=get_search_result_kb(),
-        parse_mode="HTML",
-    )
+    steps = ["Сканирую лист «Траты»", "Проверяю «Архив трат»", "Считаю итоги"]
+    async with LiveLoader(message, f"Поиск: {query[:24]}", steps) as ldr:
+        res = await asyncio.to_thread(sheets_client.search_expenses, query)
+        await ldr.finish(format_search_results(res), reply_markup=get_search_result_kb())
 
 
 @router.message(F.text.regexp(r"(?i)^(поиск|найти)\s+(.+)$"))
@@ -844,13 +840,10 @@ async def quick_search_command(message: Message, state: FSMContext):
     if not m:
         return
     query = m.group(2).strip()
-    wait_msg = await message.answer("🔎 Ищу в таблицах «Траты» и «Архив трат»...")
-    res = await asyncio.to_thread(sheets_client.search_expenses, query)
-    await wait_msg.edit_text(
-        format_search_results(res),
-        reply_markup=get_search_result_kb(),
-        parse_mode="HTML",
-    )
+    steps = ["Сканирую лист «Траты»", "Проверяю «Архив трат»", "Считаю итоги"]
+    async with LiveLoader(message, f"Поиск: {query[:24]}", steps) as ldr:
+        res = await asyncio.to_thread(sheets_client.search_expenses, query)
+        await ldr.finish(format_search_results(res), reply_markup=get_search_result_kb())
 
 
 # ================= ЛИМИТЫ ПО КАТЕГОРИЯМ =================

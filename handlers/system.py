@@ -23,6 +23,7 @@ from backup_utils import BASE_DIR, DB_PATH, STATE_PATH, build_full_backup_archiv
 from config import ALLOWED_USER_IDS
 from version import APP_VERSION
 from gcal import gcal_client
+from loader import LiveLoader
 from sheets import sheets_client
 
 router = Router()
@@ -39,17 +40,17 @@ HELP_TEXTS = {
         "📖 <b>Шпаргалка по всем командам бота</b>\n\n"
         "<b>💸 Траты и бюджет</b>\n"
         "• Текстом: <code>обед 400 карта</code> · <code>кофе 350 кк</code>\n"
-        "• Кредитки: <code>обед 500 кк</code> · <code>продукты 2300 сбп</code>\n"
+        "• Кредитки: <code>обед 500 альфа</code> · <code>продукты 2300 тбанк</code>\n"
         "• Перевод / нал: <code>такси 600 нал</code> · <code>продукты 1850 сбп</code>\n"
         "• Голосом: <i>«продукты две триста сбп Пятёрочка»</i>\n"
         "• Фото QR-кода чека — сумма и дата подставятся сами\n"
-        "• Поиск: <code>поиск аптека</code> · <code>найти Озон</code> · <code>поиск 10.2026</code>\n\n"
+        "• Поиск: <code>поиск Аптека</code> · <code>найти Озон</code> · <code>поиск 10.2026</code>\n\n"
         "<b>🛒 Список покупок (продукты / дом)</b>\n"
         "• Открыть: <code>/buy</code> · <code>/shop</code> · <code>покупки</code>\n"
         "• Добавить: <code>купить молоко 2 л хлеб сыр</code>\n"
         "• Несколько слов: <code>купить: порошок, яблоки 1.5 кг, яйца</code>\n\n"
         "<b>💊 Лекарства (аптечка)</b>\n"
-        "• Поиск дома: <code>аптечка ибупрофен</code> · <code>аптечка ребёнок</code>\n"
+        "• Поиск дома: <code>аптечка ибупрофен</code> · <code>аптечка аста</code>\n"
         "• Аналоги: <code>аналог нурофен</code> · <code>аналоги цетрин</code>\n\n"
         "<b>🎯 Цели на год</b>\n"
         "• Обычная / счётчик: <code>цель прочитать 12 книг</code>\n"
@@ -65,6 +66,12 @@ HELP_TEXTS = {
         "<b>💧 Счётчики (ЖКХ)</b>\n"
         "• Меню: <code>/meters</code> · <code>/jkh</code> · <code>счётчики</code>\n"
         "• Быстрый ввод: <code>показания хвс 245.4 гвс 118 свет 1540</code>\n\n"
+        "<b>🏠 Быт и семья (v0.4.0)</b>\n"
+        "• Дайджест дня: <code>/today</code> · <code>сводка дня</code>\n"
+        "• Меню недели: <code>/menu</code> · <code>блюдо Борщ: свёкла, капуста</code>\n"
+        "• Паспорт дома: <code>/home</code> · <code>инфо интернет</code> · <code>инфо+ ...</code>\n"
+        "• Размеры и ТО: <code>/sizes</code> · <code>размеры</code> · <code>/to</code>\n"
+        "• Сборы и гарантии: <code>/pack</code> · <code>/warranty</code>\n\n"
         "<b>🔧 Система</b>\n"
         "• <code>/start</code> — обновить нижние кнопки\n"
         "• <code>/help</code> — эта справка\n"
@@ -77,14 +84,14 @@ HELP_TEXTS = {
         "• <code>продукты 1850 сбп Пятёрочка</code>\n"
         "• <code>кофе 350 кк</code> — кредитная карта\n"
         "• <code>такси 600 нал</code> — наличные\n"
-        "• <code>обед 500 кк</code> — списание с баланса Альфа-кредитки\n"
-        "• <code>продукты 2300 сбп</code> — списание с баланса Т-Банка\n\n"
+        "• <code>обед 500 альфа</code> — списание с баланса Альфа-кредитки\n"
+        "• <code>продукты 2300 тбанк</code> — списание с баланса Т-Банка\n\n"
         "<b>Голос и фото:</b>\n"
         "• Отправьте голосовое сообщение (<i>«обед четыреста карта»</i>) — бот расшифрует речь и откроет подтверждение.\n"
         "• Отправьте фото QR-кода чека — сумма и дата определятся автоматически.\n\n"
         "<b>Поиск по листам «Траты» и «Архив трат»:</b>\n"
-        "• <code>поиск аптека</code> · <code>найти Озон</code>\n"
-        "• <code>поиск обед кафе</code> · <code>поиск 10.2026</code>\n\n"
+        "• <code>поиск Аптека</code> · <code>найти Озон</code>\n"
+        "• <code>поиск обед</code> · <code>поиск 10.2026</code>\n\n"
         "<b>Где искать остальное в меню:</b>\n"
         "• <b>📊 Сводка бюджета</b> — лимит на день, кредитки, графики, итоги недели и месяца, лимиты категорий и ручной бэкап.\n"
         "• <b>📅 Календарь платежей</b> — кредиты, ипотека, подписки, досрочное погашение и кнопка <b>💧 Счётчики (ЖКХ)</b>.\n"
@@ -94,12 +101,12 @@ HELP_TEXTS = {
         "💊 <b>Домашняя аптечка («💊 Лекарства»)</b>\n\n"
         "<b>Быстрые команды в чат:</b>\n"
         "• <code>аптечка ибупрофен</code> — проверка наличия и срока\n"
-        "• <code>аптечка ребёнок</code> — фильтр по профилю семьи\n"
+        "• <code>аптечка аста</code> — фильтр по профилю семьи\n"
         "• <code>аналог нурофен</code> — поиск полных и комбинированных аналогов дома\n\n"
         "<b>Возможности внутри раздела:</b>\n"
         "• Учёт остатков и сроков на коробке + отдельный таймер <b>после вскрытия</b>\n"
         "• <b>⏰ Курсы приёма</b> — напоминания по времени с кнопкой «Выпил(а)» и автосписанием дозы\n"
-        "• Профили семьи: <b>настраиваются в .env</b>\n"
+        "• Профили семьи: <b>Общее / Участник 1 / Участник 2 / Ребёнок</b>\n"
         "• Фото упаковок, рецептов и PDF-инструкций (Telegram <code>file_id</code>)\n"
         "• <b>🧳 В дорогу</b> — проверка аптечки под поездку с листа «Отпуск» (автопуш за 7 дн.)\n"
         "• <b>🧾 Вычет и чеки (НДФЛ)</b> — годовая сводка, архив документов и CSV для Excel"
@@ -435,28 +442,29 @@ def build_status_kb() -> InlineKeyboardMarkup:
 @router.message(Command("status"))
 async def cmd_status(message: Message, state: FSMContext):
     await state.clear()
-    wait_msg = await message.answer("⏳ Проверяю состояние таблиц, календаря и базы данных…")
-    text = await _collect_status_report()
-    await wait_msg.edit_text(text, reply_markup=build_status_kb(), parse_mode="HTML")
+    steps = ["Пингую Google Таблицы", "Пингую Google Календарь", "Проверяю SQLite, диск и бэкап"]
+    async with LiveLoader(message, "Диагностика системы", steps) as ldr:
+        text = await _collect_status_report()
+        await ldr.finish(text, reply_markup=build_status_kb())
 
 
 @router.message(F.text.regexp(r"(?i)^(?:статус|диагностика|health)$"))
 async def status_by_text(message: Message, state: FSMContext):
     if await state.get_state() is not None:
         return
-    wait_msg = await message.answer("⏳ Проверяю состояние таблиц, календаря и базы данных…")
-    text = await _collect_status_report()
-    await wait_msg.edit_text(text, reply_markup=build_status_kb(), parse_mode="HTML")
+    steps = ["Пингую Google Таблицы", "Пингую Google Календарь", "Проверяю SQLite, диск и бэкап"]
+    async with LiveLoader(message, "Диагностика системы", steps) as ldr:
+        text = await _collect_status_report()
+        await ldr.finish(text, reply_markup=build_status_kb())
 
 
 @router.callback_query(F.data == "sys:status")
 async def status_refresh_cb(cb: CallbackQuery):
-    await cb.answer("Проверяю...")
-    text = await _collect_status_report()
-    try:
-        await cb.message.edit_text(text, reply_markup=build_status_kb(), parse_mode="HTML")
-    except Exception:
-        await cb.message.answer(text, reply_markup=build_status_kb(), parse_mode="HTML")
+    await cb.answer()
+    steps = ["Пингую Google Таблицы", "Пингую Google Календарь", "Проверяю SQLite и бэкап"]
+    async with LiveLoader(cb.message, "Обновляю диагностику", steps, edit_existing=True) as ldr:
+        text = await _collect_status_report()
+        await ldr.finish(text, reply_markup=build_status_kb())
 
 
 @router.callback_query(F.data == "sys:backup")

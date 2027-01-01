@@ -1,24 +1,33 @@
 import asyncio
-import logging
+import html
 import os
-import re
 import tempfile
 from datetime import datetime, timedelta
 
-import speech_recognition as sr
 from aiogram import Router, F, Bot
+from aiogram.enums import ChatAction
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
-from config import ALLOWED_USER_IDS, KOSTYA_ID, VIKA_ID
+from config import ALLOWED_USER_IDS
 from database import (
     get_category_limit,
     get_credit_cards,
     get_credit_card_by_id,
     charge_credit_card,
     refund_credit_card_by_row,
+    repay_credit_card,
+    record_expense_category_memory,
+    guess_category_from_memory,
+    get_top_expense_categories,
 )
+from expense_parser import (
+    format_category_btn,
+    parse_cc_repayment,
+    parse_quick_expense_v2,
+)
+from loader import LiveLoader
 from notifier import notify_partner
 from qr_utils import decode_receipt_qr
 from sheets import sheets_client
@@ -35,358 +44,122 @@ PAYMENT_METHODS = [
     "СБП / Перевод",
 ]
 
-PAYMENT_KEYWORDS = {
-    "карта": "Банковская карта",
-    "дебетовка": "Банковская карта",
-    "кредитка": "Кредитная карта",
-    "кк": "Кредитная карта",
-    "нал": "Наличные",
-    "наличка": "Наличные",
-    "сбп": "СБП / Перевод",
-    "перевод": "СБП / Перевод",
-}
-
-CC_KEYWORDS = {
-    "альфа": "альфа",
-    "альфабанк": "альфа",
-    "альфа-банк": "альфа",
-    "тинькофф": "т-банк",
-    "тиньков": "т-банк",
-    "тбанк": "т-банк",
-    "т-банк": "т-банк",
-}
-
-MENU_BUTTONS = {
-    "🎯 Цели на год",
-    "💊 Лекарства",
-    "💸 Траты", "💰 Зарплата", "🏦 Накопления", "✈️ Отпуск",
-    "🛍 Желаемые покупки", "📅 Календарь платежей", "📊 Сводка бюджета", "📝 Заметки",
-}
-
 
 class ExpenseFSM(StatesGroup):
-    date = State()
     category = State()
     desc = State()
     amount = State()
     payment = State()
-    credit_card = State()
+    cc_pick = State()
     note = State()
+
+    # Быстрое подтверждение и правка на лету
     quick_confirm = State()
+    quick_edit_amt = State()
+    quick_edit_cat = State()
+    quick_edit_pay = State()
+    quick_edit_cc = State()
+
+    # Погашение кредитки из текста / голоса
+    cc_repay_confirm = State()
+    cc_repay_interest = State()
 
 
 def fmt_rub(val: float) -> str:
     return f"{int(round(val)):,}".replace(",", " ")
 
 
-def cancel_kb() -> list[InlineKeyboardButton]:
+def cancel_row() -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text="❌ Отмена", callback_data="exp:cancel")]
 
 
-def get_date_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="Сегодня", callback_data="exp:date:today"),
-            InlineKeyboardButton(text="Вчера", callback_data="exp:date:yesterday"),
-        ],
-        cancel_kb(),
-    ])
+def _build_categories_kb(
+    cats: list[str],
+    top_cats: list[str] | None = None,
+    show_all: bool = False,
+    prefix: str = "exp:cat",
+    back_cb: str = "exp:cancel",
+) -> InlineKeyboardMarkup:
+    display = cats if (show_all or not top_cats or len(cats) <= 10) else top_cats
+    idx_map = {c: i for i, c in enumerate(cats)}
 
-
-def get_categories_kb(categories: list[str]) -> InlineKeyboardMarkup:
-    rows = []
-    for i in range(0, len(categories), 2):
-        row = [
-            InlineKeyboardButton(text=cat, callback_data=f"exp:cat:{i + j}")
-            for j, cat in enumerate(categories[i:i + 2])
-        ]
-        rows.append(row)
-    rows.append(cancel_kb())
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def get_skip_kb(step: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⏭ Пропустить", callback_data=f"exp:skip:{step}")],
-        cancel_kb(),
-    ])
-
-
-def get_payment_kb() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=pm, callback_data=f"exp:pay:{idx}")]
-        for idx, pm in enumerate(PAYMENT_METHODS)
-    ]
-    rows.append(cancel_kb())
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def get_credit_cards_kb(cards: list[dict], prefix: str = "exp:cc") -> InlineKeyboardMarkup:
-    rows = []
-    for c in cards:
-        avail_str = fmt_rub(c["available"])
-        rows.append([
-            InlineKeyboardButton(
-                text=f"💳 {c['name']} (ост. {avail_str} ₽)",
-                callback_data=f"{prefix}:{c['id']}",
-            )
-        ])
-    rows.append(cancel_kb())
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def get_quick_confirm_kb(data: dict, cards: list[dict] | None = None) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text="✅ Записать", callback_data="exp:quick:save")]]
-    if data.get("payment") == "Кредитная карта" and cards:
-        cc_row = []
-        for c in cards:
-            mark = "✅ " if data.get("cc_id") == c["id"] else "💳 "
-            short_name = c["name"].replace(" Кредитная карта", "").replace(" кредитка", "")
-            cc_row.append(InlineKeyboardButton(
-                text=f"{mark}{short_name}",
-                callback_data=f"exp:quick:setcc:{c['id']}",
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(display), 2):
+        row = []
+        for c in display[i:i + 2]:
+            row.append(InlineKeyboardButton(
+                text=format_category_btn(c),
+                callback_data=f"{prefix}:{idx_map[c]}",
             ))
-        rows.append(cc_row)
-    rows.append([
-        InlineKeyboardButton(text="📂 Категория", callback_data="exp:quick:chcat"),
-        InlineKeyboardButton(text="💳 Оплата", callback_data="exp:quick:chpay"),
-    ])
-    rows.append(cancel_kb())
+        rows.append(row)
+
+    if not show_all and top_cats and len(cats) > len(top_cats):
+        rows.append([InlineKeyboardButton(
+            text=f"📂 Все категории ({len(cats)}) ▾",
+            callback_data=f"{prefix}:all",
+        )])
+    rows.append([InlineKeyboardButton(text="❌ Отмена", callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def render_quick_confirm_text(data: dict) -> str:
-    header = data.get("confirm_header") or "⚡ <b>Быстрая трата — проверьте:</b>"
-    pay_line = data["payment"]
-    if data["payment"] == "Кредитная карта":
-        if data.get("cc_name"):
-            avail = data.get("cc_available")
-            avail_part = f" (ост. {fmt_rub(avail)} ₽)" if avail is not None else ""
-            pay_line = f"Кредитная карта — <b>{data['cc_name']}</b>{avail_part}"
-        else:
-            pay_line = "Кредитная карта — <i>выберите карту ниже</i>"
+# ================= ФИНАЛИЗАЦИЯ И ЗАПИСЬ В ТАБЛИЦУ =================
 
-    return (
-        f"{header}\n"
-        f"• Дата: {data['date']}\n"
-        f"• Категория: <b>{data['category']}</b>\n"
-        f"• Описание: {data['desc'] or '—'}\n"
-        f"• Сумма: <b>{data['amount']} ₽</b>\n"
-        f"• Оплата: {pay_line}"
-    )
+async def _save_expense_final(
+    target: Message | CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+    data: dict,
+    note: str = "",
+):
+    date_str = data["date"]
+    category = data["category"]
+    desc = data["desc"]
+    amt_val = data["amount"]
+    payment = data["payment"]
+    cc_card = data.get("cc_card")
 
-
-@router.callback_query(F.data == "exp:cancel")
-async def cancel_expense(cb: CallbackQuery, state: FSMContext):
-    await state.clear()
-    await cb.message.edit_text("Ввод траты отменён.")
-    await cb.answer()
-
-
-@router.message(F.text == "💸 Траты")
-async def start_expense(message: Message, state: FSMContext):
-    await state.clear()
-    await state.set_state(ExpenseFSM.date)
-    await message.answer(
-        "📅 Выберите дату траты или введите вручную в формате <b>ДД.ММ.ГГГГ</b>:",
-        reply_markup=get_date_kb(),
-        parse_mode="HTML",
-    )
-
-
-async def ask_category(target: Message | CallbackQuery, state: FSMContext):
-    categories = await asyncio.to_thread(sheets_client.get_expense_categories)
-    await state.update_data(categories=categories)
-    await state.set_state(ExpenseFSM.category)
-    text = "📂 Выберите категорию:"
-    kb = get_categories_kb(categories)
-    if isinstance(target, CallbackQuery):
-        await target.message.edit_text(text, reply_markup=kb)
-    else:
-        await target.answer(text, reply_markup=kb)
-
-
-@router.callback_query(ExpenseFSM.date, F.data.startswith("exp:date:"))
-async def process_date_cb(cb: CallbackQuery, state: FSMContext):
-    choice = cb.data.split(":")[-1]
-    dt = datetime.now() if choice == "today" else datetime.now() - timedelta(days=1)
-    await state.update_data(date=dt.strftime("%d.%m.%Y"))
-    await ask_category(cb, state)
-    await cb.answer()
-
-
-@router.message(ExpenseFSM.date)
-async def process_date_text(message: Message, state: FSMContext):
-    try:
-        dt = datetime.strptime(message.text.strip(), "%d.%m.%Y")
-    except ValueError:
-        await message.answer("Неверный формат. Введите дату как <b>ДД.ММ.ГГГГ</b>:", parse_mode="HTML")
-        return
-    await state.update_data(date=dt.strftime("%d.%m.%Y"))
-    await ask_category(message, state)
-
-
-@router.callback_query(ExpenseFSM.category, F.data.startswith("exp:cat:"))
-async def process_category(cb: CallbackQuery, state: FSMContext):
-    idx = int(cb.data.split(":")[-1])
-    data = await state.get_data()
-    category = data["categories"][idx]
-    await state.update_data(category=category)
-    await state.set_state(ExpenseFSM.desc)
-    await cb.message.edit_text(
-        f"Категория: <b>{category}</b>\n\n📝 Введите описание (или нажмите «Пропустить»):",
-        reply_markup=get_skip_kb("desc"),
-        parse_mode="HTML",
-    )
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.desc, F.data == "exp:skip:desc")
-async def skip_desc(cb: CallbackQuery, state: FSMContext):
-    await state.update_data(desc="")
-    await state.set_state(ExpenseFSM.amount)
-    await cb.message.edit_text(
-        "💵 Введите сумму (только число, без знака ₽):",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[cancel_kb()]),
-    )
-    await cb.answer()
-
-
-@router.message(ExpenseFSM.desc)
-async def process_desc(message: Message, state: FSMContext):
-    await state.update_data(desc=message.text.strip())
-    await state.set_state(ExpenseFSM.amount)
-    await message.answer(
-        "💵 Введите сумму (только число, без знака ₽):",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[cancel_kb()]),
-    )
-
-
-@router.message(ExpenseFSM.amount)
-async def process_amount(message: Message, state: FSMContext):
-    raw = message.text.strip().replace(" ", "").replace(",", ".")
-    try:
-        amount = float(raw)
-        if amount <= 0:
-            raise ValueError
-    except ValueError:
-        await message.answer("Введите корректное положительное число:")
-        return
-
-    amount_val = int(amount) if amount.is_integer() else amount
-    await state.update_data(amount=amount_val)
-    await state.set_state(ExpenseFSM.payment)
-    await message.answer("💳 Выберите способ оплаты:", reply_markup=get_payment_kb())
-
-
-@router.callback_query(ExpenseFSM.payment, F.data.startswith("exp:pay:"))
-async def process_payment(cb: CallbackQuery, state: FSMContext):
-    idx = int(cb.data.split(":")[-1])
-    payment = PAYMENT_METHODS[idx]
-    await state.update_data(payment=payment, cc_id=None, cc_name=None)
-
-    if payment == "Кредитная карта":
-        cards = await get_credit_cards()
-        if cards:
-            await state.set_state(ExpenseFSM.credit_card)
-            await cb.message.edit_text(
-                "💳 Выберите кредитную карту:",
-                reply_markup=get_credit_cards_kb(cards, prefix="exp:cc"),
-            )
-            await cb.answer()
-            return
-
-    await state.set_state(ExpenseFSM.note)
-    await cb.message.edit_text(
-        f"Оплата: <b>{payment}</b>\n\n💬 Введите примечание (или нажмите «Пропустить»):",
-        reply_markup=get_skip_kb("note"),
-        parse_mode="HTML",
-    )
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.credit_card, F.data.startswith("exp:cc:"))
-async def process_credit_card_choice(cb: CallbackQuery, state: FSMContext):
-    card_id = int(cb.data.split(":")[-1])
-    card = await get_credit_card_by_id(card_id)
-    if not card:
-        await cb.answer("Карта не найдена.", show_alert=True)
-        return
-
-    await state.update_data(
-        cc_id=card["id"],
-        cc_name=card["name"],
-        cc_available=card["available"],
-    )
-    await state.set_state(ExpenseFSM.note)
-    await cb.message.edit_text(
-        f"Карта: <b>{card['name']}</b> (ост. {fmt_rub(card['available'])} ₽)\n\n"
-        "💬 Введите примечание (или нажмите «Пропустить»):",
-        reply_markup=get_skip_kb("note"),
-        parse_mode="HTML",
-    )
-    await cb.answer()
-
-
-async def save_expense_and_reply(target: Message | CallbackQuery, state: FSMContext, note: str, bot: Bot):
-    data = await state.get_data()
-    base_note = (note or data.get("preset_note", "")).strip()
-    cc_id = data.get("cc_id")
-    cc_name = data.get("cc_name")
-
-    if data["payment"] == "Кредитная карта" and cc_name:
-        tag = f"[{cc_name}]"
-        final_note = f"{base_note} {tag}".strip() if tag not in base_note else base_note
-    else:
-        final_note = base_note
+    final_note = (note or data.get("note") or "").strip()
+    if cc_card:
+        tag = f"[{cc_card['name']}]"
+        if tag not in final_note:
+            final_note = f"{final_note} {tag}".strip()
 
     row = await asyncio.to_thread(
         sheets_client.add_expense,
-        data["date"],
-        data["category"],
-        data["desc"],
-        data["amount"],
-        data["payment"],
+        date_str,
+        category,
+        desc,
+        amt_val,
+        payment,
         final_note,
     )
-
-    cc_balance_line = ""
-    updated_card = None
-    if data["payment"] == "Кредитная карта" and cc_id:
-        updated_card = await charge_credit_card(
-            cc_id, float(data["amount"]), row, data["date"], data["desc"]
-        )
-        if updated_card:
-            cc_balance_line = (
-                f"\n• Остаток по карте <b>{updated_card['name']}</b>: "
-                f"<b>{fmt_rub(updated_card['available'])} ₽</b> из {fmt_rub(updated_card['credit_limit'])} ₽"
-            )
-
     await state.clear()
-    pay_display = f"{data['payment']} ({cc_name})" if cc_name else data["payment"]
+
+    # Автообучение памяти категорий
+    await record_expense_category_memory(desc, category)
+
+    cc_line = ""
+    if cc_card:
+        upd_cc = await charge_credit_card(cc_card["id"], float(amt_val), row, date_str, desc)
+        if upd_cc:
+            cc_line = f"\n• Остаток по <b>{html.escape(upd_cc['name'])}</b>: <b>{fmt_rub(upd_cc['available'])} ₽</b>"
+
+    pay_disp = f"{payment} ({cc_card['name']})" if cc_card else payment
     details = (
-        f"• Дата: {data['date']}\n"
-        f"• Категория: {data['category']}\n"
-        f"• Описание: {data['desc'] or '—'}\n"
-        f"• Сумма: {data['amount']} ₽\n"
-        f"• Оплата: {pay_display}\n"
-        f"• Примечание: {final_note or '—'}"
-        f"{cc_balance_line}"
+        f"• Дата: {date_str}\n"
+        f"• Категория: {html.escape(category)}\n"
+        f"• Описание: {html.escape(desc)}\n"
+        f"• Сумма: <b>{amt_val} ₽</b>\n"
+        f"• Оплата: {html.escape(pay_disp)}\n"
+        f"• Примечание: {html.escape(final_note or '—')}{cc_line}"
     )
-    _exp_rows = [[
+
+    undo_kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
             text="↩️ Отменить запись",
-            callback_data=f"exp:undo:{row}:{data['date']}:{data['amount']}",
+            callback_data=f"exp:undo:{row}:{date_str}:{amt_val}",
         )
-    ]]
-    if any(k in data["category"].lower() for k in ("аптек", "здоров", "медиц", "лекар", "врач", "стомат", "анализ", "клиник")):
-        _exp_rows.append([
-            InlineKeyboardButton(
-                text="🧾 Чек / рецепт (НДФЛ)",
-                callback_data=f"med:tax:link:{row}:{data['date']}:{data['amount']}",
-            )
-        ])
-    undo_kb = InlineKeyboardMarkup(inline_keyboard=_exp_rows)
+    ]])
     summary = f"✅ <b>Трата записана</b> (строка {row})\n{details}"
     if isinstance(target, CallbackQuery):
         await target.message.edit_text(summary, reply_markup=undo_kb, parse_mode="HTML")
@@ -395,54 +168,32 @@ async def save_expense_and_reply(target: Message | CallbackQuery, state: FSMCont
 
     await notify_partner(bot, target.from_user.id, f"💸 <b>Трата</b>\n{details}")
 
-    # Предупреждение о низком остатке кредитного лимита (< 15%)
-    if updated_card and updated_card["credit_limit"] > 0:
-        avail_pct = (updated_card["available"] / updated_card["credit_limit"]) * 100
-        if avail_pct <= 15:
-            cc_alert = (
-                f"💳 <b>Низкий остаток по карте «{updated_card['name']}»!</b>\n"
-                f"• Доступно: <b>{fmt_rub(updated_card['available'])} ₽</b> из {fmt_rub(updated_card['credit_limit'])} ₽\n"
-                f"• К погашению за период: <b>{fmt_rub(updated_card['spent'])} ₽</b>"
-            )
-            for uid in ALLOWED_USER_IDS:
-                if uid and uid in ALLOWED_USER_IDS:
-                    try:
-                        await bot.send_message(uid, cc_alert, parse_mode="HTML")
-                    except Exception:
-                        pass
-
-    # Проверка лимита по категории
-    limit_val = await get_category_limit(data["category"])
+    # Проверка месячного лимита категории (80% / 100%)
+    limit_val = await get_category_limit(category)
     if limit_val and limit_val > 0:
         cat_totals = await asyncio.to_thread(sheets_client.get_expenses_by_category)
-        spent = cat_totals.get(data["category"], 0.0)
+        spent = cat_totals.get(category, 0.0)
         pct = (spent / limit_val) * 100
-        spent_fmt = fmt_rub(spent)
-        lim_fmt = fmt_rub(limit_val)
-        alert_text = None
-
-        if pct >= 100:
-            over_fmt = fmt_rub(spent - limit_val)
+        if pct >= 80:
+            head = "🚨 <b>Превышен лимит" if pct >= 100 else "⚠️ <b>Лимит почти исчерпан"
             alert_text = (
-                f"🚨 <b>Превышен лимит по категории «{data['category']}»!</b>\n"
-                f"• Потрачено: <b>{spent_fmt} ₽</b> из <b>{lim_fmt} ₽</b> ({pct:.0f}%)\n"
-                f"• Перерасход: <b>{over_fmt} ₽</b>"
+                f"{head} по категории «{html.escape(category)}»!</b>\n"
+                f"• Потрачено: <b>{fmt_rub(spent)} ₽</b> из <b>{fmt_rub(limit_val)} ₽</b> ({pct:.0f}%)"
             )
-        elif pct >= 80:
-            left_fmt = fmt_rub(limit_val - spent)
-            alert_text = (
-                f"⚠️ <b>Лимит по категории «{data['category']}» почти исчерпан!</b>\n"
-                f"• Потрачено: <b>{spent_fmt} ₽</b> из <b>{lim_fmt} ₽</b> ({pct:.0f}%)\n"
-                f"• Остаток на месяц: <b>{left_fmt} ₽</b>"
-            )
-
-        if alert_text:
             for uid in ALLOWED_USER_IDS:
-                if uid and uid in ALLOWED_USER_IDS:
-                    try:
-                        await bot.send_message(uid, alert_text, parse_mode="HTML")
-                    except Exception:
-                        pass
+                try:
+                    await bot.send_message(uid, alert_text, parse_mode="HTML")
+                except Exception:
+                    pass
+
+
+# ================= ОТМЕНА ЗАПИСИ =================
+
+@router.callback_query(F.data == "exp:cancel")
+async def cancel_expense_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cb.message.edit_text("Ввод траты отменён.")
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("exp:undo:"))
@@ -456,344 +207,581 @@ async def undo_expense_cb(cb: CallbackQuery, bot: Bot):
     )
     if not deleted_row:
         await cb.answer("Запись уже удалена или не найдена в таблице.", show_alert=True)
-        await cb.message.edit_reply_markup(reply_markup=None)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         return
 
-    refunded_card = await refund_credit_card_by_row(
-        int(row_str), date_str, float(amount_str)
-    )
-    refund_note = ""
-    if refunded_card:
-        refund_note = (
-            f"\n• Баланс карты <b>{refunded_card['name']}</b> восстановлен: "
-            f"<b>{fmt_rub(refunded_card['available'])} ₽</b>"
-        )
-
+    refunded_cc = await refund_credit_card_by_row(int(row_str), date_str, float(amount_str))
     orig_lines = [line for line in (cb.message.text or "").splitlines() if line.startswith("• ")]
     details = "\n".join(orig_lines)
+    cc_back = (
+        f"\n• Баланс <b>{html.escape(refunded_cc['name'])}</b> восстановлен: <b>{fmt_rub(refunded_cc['available'])} ₽</b>"
+        if refunded_cc
+        else ""
+    )
 
     await cb.message.edit_text(
-        f"↩️ <b>Запись отменена и удалена из таблицы</b> (строка {deleted_row})\n{details}{refund_note}",
+        f"↩️ <b>Запись отменена и удалена из таблицы</b> (строка {deleted_row})\n{details}{cc_back}",
         parse_mode="HTML",
     )
     await cb.answer("Запись удалена!")
-
     if details:
-        await notify_partner(bot, cb.from_user.id, f"🗑 <b>Отмена траты</b>\n{details}{refund_note}")
+        await notify_partner(bot, cb.from_user.id, f"🗑 <b>Отмена траты</b>\n{details}")
 
 
-@router.callback_query(ExpenseFSM.note, F.data == "exp:skip:note")
-async def skip_note(cb: CallbackQuery, state: FSMContext, bot: Bot):
-    await save_expense_and_reply(cb, state, "", bot)
+# ================= ПОШАГОВЫЙ ВВОД (КНОПКА «💸 Траты») =================
+
+@router.message(F.text == "💸 Траты")
+async def start_expense(message: Message, state: FSMContext):
+    await state.clear()
+    cats = await asyncio.to_thread(sheets_client.get_expense_categories)
+    top_cats = await get_top_expense_categories(cats, limit=8)
+    await state.update_data(
+        all_cats=cats,
+        top_cats=top_cats,
+        date=datetime.now().strftime("%d.%m.%Y"),
+    )
+    await state.set_state(ExpenseFSM.category)
+    kb = _build_categories_kb(cats, top_cats=top_cats, show_all=False, prefix="exp:cat")
+    await message.answer("📂 <b>Выберите категорию:</b>", reply_markup=kb, parse_mode="HTML")
+
+
+@router.callback_query(ExpenseFSM.category, F.data == "exp:cat:all")
+async def show_all_step_categories(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    cats = data.get("all_cats") or await asyncio.to_thread(sheets_client.get_expense_categories)
+    kb = _build_categories_kb(cats, show_all=True, prefix="exp:cat")
+    await cb.message.edit_text("📂 <b>Все категории:</b>", reply_markup=kb, parse_mode="HTML")
     await cb.answer()
 
 
-@router.message(ExpenseFSM.note)
-async def process_note(message: Message, state: FSMContext, bot: Bot):
-    await save_expense_and_reply(message, state, message.text.strip(), bot)
-
-
-# --- Общий парсер слов (категория + оплата + конкретная кредитка + описание) ---
-def match_category(words: list[str], categories: list[str]) -> tuple[str, list[str]]:
-    for idx, w in enumerate(words):
-        wl = re.sub(r"[^\wа-яА-ЯёЁ]", "", w).lower()
-        if len(wl) < 3:
-            continue
-        for cat in categories:
-            if wl in cat.lower():
-                remaining = words[:idx] + words[idx + 1:]
-                return cat, remaining
-    return categories[0], words
-
-
-def extract_meta_from_words(
-    words: list[str], categories: list[str], cards: list[dict]
-) -> tuple[str, str, str, dict | None]:
-    payment = "Банковская карта"
-    matched_card: dict | None = None
-    clean_words = []
-
-    for w in words:
-        wl = re.sub(r"[^\wа-яА-ЯёЁ-]", "", w).lower()
-        if wl in PAYMENT_KEYWORDS:
-            payment = PAYMENT_KEYWORDS[wl]
-        elif wl in CC_KEYWORDS:
-            payment = "Кредитная карта"
-            needle = CC_KEYWORDS[wl]
-            for c in cards:
-                if needle in c["name"].lower():
-                    matched_card = c
-                    break
-        else:
-            clean_words.append(w)
-
-    category, desc_words = match_category(clean_words, categories)
-    desc = " ".join(desc_words).strip()
-    return category, payment, desc, matched_card
-
-
-async def handle_quick_expense_text(
-    target_msg: Message,
-    state: FSMContext,
-    text: str,
-    recognized_quote: str | None = None,
-) -> bool:
-    num_match = re.search(r"\b(\d+(?:[.,]\d{1,2})?)\b", text)
-    if not num_match:
-        return False
-
-    amount_float = float(num_match.group(1).replace(",", "."))
-    if amount_float <= 0:
-        return False
-    amount_val = int(amount_float) if amount_float.is_integer() else amount_float
-
-    rest_text = (text[:num_match.start()] + " " + text[num_match.end():]).strip()
-    categories = await asyncio.to_thread(sheets_client.get_expense_categories)
-    cards = await get_credit_cards()
-    category, payment, desc, matched_card = extract_meta_from_words(
-        rest_text.split(), categories, cards
+@router.callback_query(ExpenseFSM.category, F.data.startswith("exp:cat:"))
+async def pick_step_category(cb: CallbackQuery, state: FSMContext):
+    idx = int(cb.data.split(":")[-1])
+    data = await state.get_data()
+    cats = data.get("all_cats") or await asyncio.to_thread(sheets_client.get_expense_categories)
+    cat = cats[idx]
+    await state.update_data(category=cat)
+    await state.set_state(ExpenseFSM.desc)
+    await cb.message.edit_text(
+        f"Категория: <b>{html.escape(cat)}</b>\n\n📝 Введите описание покупки (например: <i>«Пятёрочка»</i> или <i>«Кофе»</i>):",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[cancel_row()]),
+        parse_mode="HTML",
     )
-    date_str = datetime.now().strftime("%d.%m.%Y")
-
-    header = (
-        f"🎙 Распознано: <i>«{recognized_quote}»</i>\n\n⚡ <b>Проверьте трату:</b>"
-        if recognized_quote
-        else "⚡ <b>Быстрая трата — проверьте:</b>"
-    )
-    data = {
-        "date": date_str,
-        "category": category,
-        "desc": desc,
-        "amount": amount_val,
-        "payment": payment,
-        "cc_id": matched_card["id"] if matched_card else None,
-        "cc_name": matched_card["name"] if matched_card else None,
-        "cc_available": matched_card["available"] if matched_card else None,
-        "categories": categories,
-        "confirm_header": header,
-    }
-    await state.update_data(**data)
-    await state.set_state(ExpenseFSM.quick_confirm)
-
-    body = render_quick_confirm_text(data)
-    kb = get_quick_confirm_kb(data, cards)
-    if recognized_quote:
-        await target_msg.edit_text(body, reply_markup=kb, parse_mode="HTML")
-    else:
-        await target_msg.answer(body, reply_markup=kb, parse_mode="HTML")
-    return True
+    await cb.answer()
 
 
-# --- Фото чека с QR-кодом ---
-@router.message(F.photo)
-async def photo_receipt_expense(message: Message, state: FSMContext, bot: Bot):
-    if await state.get_state() is not None:
-        await message.answer("Завершите или отмените текущее действие перед отправкой фото чека.")
+@router.message(ExpenseFSM.desc)
+async def input_step_desc(message: Message, state: FSMContext):
+    desc = (message.text or "").strip()
+    if not desc:
+        await message.answer("Введите описание:")
         return
+    await state.update_data(desc=desc[:100])
+    await state.set_state(ExpenseFSM.amount)
+    await message.answer(
+        "💵 Введите сумму (число, без ₽):",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[cancel_row()]),
+    )
 
-    status_msg = await message.answer("📸 Сканирую QR-код с чека...")
-    fd, img_path = tempfile.mkstemp(suffix=".jpg")
-    os.close(fd)
 
+@router.message(ExpenseFSM.amount)
+async def input_step_amount(message: Message, state: FSMContext):
+    raw = (message.text or "").strip().replace(" ", "").replace(",", ".")
     try:
-        largest_photo = message.photo[-1]
-        tg_file = await bot.get_file(largest_photo.file_id)
-        await bot.download_file(tg_file.file_path, img_path)
-        qr_res = await decode_receipt_qr(img_path)
-    except Exception as e:
-        logging.error(f"Ошибка обработки фото чека: {e}")
-        await status_msg.edit_text("⚠️ Не удалось обработать изображение. Попробуйте сфотографировать чек ещё раз.")
+        val = float(raw)
+        if val <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите положительное число:")
         return
-    finally:
-        if os.path.exists(img_path):
-            os.remove(img_path)
-
-    if not qr_res.get("ok"):
-        if qr_res.get("error") == "no_qr":
-            await status_msg.edit_text(
-                "😕 QR-код на фото не найден.\n"
-                "Попробуйте сфотографировать QR-код чека крупнее и при хорошем освещении."
-            )
-        else:
-            await status_msg.edit_text(
-                "⚠️ QR-код распознан, но он не похож на кассовый чек (не найдена сумма покупки)."
-            )
-        return
-
-    categories = await asyncio.to_thread(sheets_client.get_expense_categories)
-    cards = await get_credit_cards()
-    caption = (message.caption or "").strip()
-    if caption:
-        category, payment, desc, matched_card = extract_meta_from_words(
-            caption.split(), categories, cards
-        )
-    else:
-        category = next((c for c in categories if "продукт" in c.lower()), categories[0])
-        payment = "Банковская карта"
-        desc = ""
-        matched_card = None
-
-    preset_note = f"Чек ФД №{qr_res['fd']}" if qr_res.get("fd") else ""
-    data = {
-        "date": qr_res["date"],
-        "category": category,
-        "desc": desc,
-        "amount": qr_res["amount"],
-        "payment": payment,
-        "cc_id": matched_card["id"] if matched_card else None,
-        "cc_name": matched_card["name"] if matched_card else None,
-        "cc_available": matched_card["available"] if matched_card else None,
-        "categories": categories,
-        "preset_note": preset_note,
-        "confirm_header": "🧾 <b>Чек распознан по QR-коду — проверьте:</b>",
-    }
-    await state.update_data(**data)
-    await state.set_state(ExpenseFSM.quick_confirm)
-
-    await status_msg.edit_text(
-        render_quick_confirm_text(data),
-        reply_markup=get_quick_confirm_kb(data, cards),
+    amt_val = int(val) if val.is_integer() else round(val, 2)
+    await state.update_data(amount=amt_val)
+    await state.set_state(ExpenseFSM.payment)
+    rows = [[InlineKeyboardButton(text=pm, callback_data=f"exp:pay:{i}")] for i, pm in enumerate(PAYMENT_METHODS)]
+    rows.append(cancel_row())
+    await message.answer(
+        f"Сумма: <b>{amt_val} ₽</b>\n\n💳 Выберите способ оплаты:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML",
     )
 
 
-# --- Голосовой ввод ---
-@router.message(F.voice)
-async def voice_expense(message: Message, state: FSMContext, bot: Bot):
-    if await state.get_state() is not None:
-        await message.answer("Завершите или отмените текущее действие перед отправкой голосового сообщения.")
-        return
+@router.callback_query(ExpenseFSM.payment, F.data.startswith("exp:pay:"))
+async def pick_step_payment(cb: CallbackQuery, state: FSMContext):
+    pm = PAYMENT_METHODS[int(cb.data.split(":")[-1])]
+    await state.update_data(payment=pm, cc_card=None)
+    if pm == "Кредитная карта":
+        cards = await get_credit_cards()
+        if cards:
+            await state.set_state(ExpenseFSM.cc_pick)
+            rows = [
+                [InlineKeyboardButton(text=f"💳 {c['name']} (ост. {fmt_rub(c['available'])} ₽)", callback_data=f"exp:cc:{c['id']}")]
+                for c in cards
+            ]
+            rows.append(cancel_row())
+            await cb.message.edit_text("💳 Выберите кредитную карту:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            await cb.answer()
+            return
 
-    status_msg = await message.answer("🎙 Распознаю голосовое сообщение...")
-    fd, ogg_path = tempfile.mkstemp(suffix=".ogg")
-    os.close(fd)
+    await state.set_state(ExpenseFSM.note)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏭ Пропустить", callback_data="exp:skipnote")],
+        cancel_row(),
+    ])
+    await cb.message.edit_text("💬 Примечание (или нажмите «Пропустить»):", reply_markup=kb)
+    await cb.answer()
 
+
+@router.callback_query(ExpenseFSM.cc_pick, F.data.startswith("exp:cc:"))
+async def pick_step_cc(cb: CallbackQuery, state: FSMContext):
+    card = await get_credit_card_by_id(int(cb.data.split(":")[-1]))
+    await state.update_data(cc_card=card)
+    await state.set_state(ExpenseFSM.note)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏭ Пропустить", callback_data="exp:skipnote")],
+        cancel_row(),
+    ])
+    await cb.message.edit_text(
+        f"Карта: <b>{html.escape(card['name'])}</b>\n\n💬 Примечание (или нажмите «Пропустить»):",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.note, F.data == "exp:skipnote")
+async def skip_step_note(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    await _save_expense_final(cb, state, bot, data, note="")
+    await cb.answer("Записано!")
+
+
+@router.message(ExpenseFSM.note)
+async def input_step_note(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    await _save_expense_final(message, state, bot, data, note=(message.text or "").strip())
+
+
+# ================= КАРТОЧКА БЫСТРОГО ПОДТВЕРЖДЕНИЯ + ПРАВКА НА ЛЕТУ =================
+
+def _render_quick_confirm_card(data: dict, header: str = "⚡ <b>Проверьте трату перед записью</b>") -> tuple[str, InlineKeyboardMarkup]:
+    cc = data.get("cc_card")
+    pay_disp = f"{data['payment']} ({cc['name']})" if cc else data["payment"]
+    if data["payment"] == "Кредитная карта" and not cc:
+        pay_disp += " <i>(карта не выбрана)</i>"
+
+    text = (
+        f"{header}\n\n"
+        f"• Дата: <b>{data['date']}</b>\n"
+        f"• Категория: <b>{html.escape(data['category'])}</b>\n"
+        f"• Описание: <b>{html.escape(data['desc'])}</b>\n"
+        f"• Сумма: <b>{data['amount']} ₽</b>\n"
+        f"• Оплата: <b>{html.escape(pay_disp)}</b>"
+    )
+    if data.get("note"):
+        text += f"\n• Примечание: <i>{html.escape(data['note'])}</i>"
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Записать в «Траты»", callback_data="exp:qok")],
+        [
+            InlineKeyboardButton(text="✏️ Сумма", callback_data="exp:qe:amt"),
+            InlineKeyboardButton(text="📂 Категория", callback_data="exp:qe:cat"),
+            InlineKeyboardButton(text="💳 Оплата", callback_data="exp:qe:pay"),
+        ],
+        cancel_row(),
+    ])
+    return text, kb
+
+
+@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:qok")
+async def quick_confirm_save_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    if data.get("payment") == "Кредитная карта" and not data.get("cc_card"):
+        cards = await get_credit_cards()
+        if len(cards) == 1:
+            data["cc_card"] = cards[0]
+        elif len(cards) > 1:
+            await state.set_state(ExpenseFSM.quick_edit_cc)
+            rows = [
+                [InlineKeyboardButton(text=f"💳 {c['name']} (ост. {fmt_rub(c['available'])} ₽)", callback_data=f"exp:qcc:{c['id']}")]
+                for c in cards
+            ]
+            rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="exp:qback")])
+            await cb.message.edit_text("💳 Уточните, с какой кредитной карты списать:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            await cb.answer()
+            return
+
+    await _save_expense_final(cb, state, bot, data, note=data.get("note", ""))
+    await cb.answer("Записано!")
+
+
+@router.callback_query(F.data == "exp:qback")
+async def quick_edit_back_cb(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    await state.set_state(ExpenseFSM.quick_confirm)
+    text, kb = _render_quick_confirm_card(data)
+    await cb.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:qe:amt")
+async def quick_edit_amt_prompt(cb: CallbackQuery, state: FSMContext):
+    await state.set_state(ExpenseFSM.quick_edit_amt)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data="exp:qback")]])
+    await cb.message.edit_text("✏️ Введите правильную сумму (число):", reply_markup=kb)
+    await cb.answer()
+
+
+@router.message(ExpenseFSM.quick_edit_amt)
+async def quick_edit_amt_save(message: Message, state: FSMContext):
+    raw = (message.text or "").strip().replace(" ", "").replace(",", ".")
     try:
-        tg_file = await bot.get_file(message.voice.file_id)
-        await bot.download_file(tg_file.file_path, ogg_path)
-        raw_text = await transcribe_voice_ogg(ogg_path)
-    except sr.UnknownValueError:
-        await status_msg.edit_text("😕 Не удалось разобрать речь. Попробуйте сказать чуть чётче или напишите текстом.")
+        val = float(raw)
+        if val <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите положительное число:")
         return
-    except Exception as e:
-        logging.error(f"Ошибка голосового ввода: {e}")
-        await status_msg.edit_text("⚠️ Ошибка при обработке голосового сообщения. Попробуйте ещё раз.")
+    amt_val = int(val) if val.is_integer() else round(val, 2)
+    await state.update_data(amount=amt_val)
+    await state.set_state(ExpenseFSM.quick_confirm)
+    data = await state.get_data()
+    text, kb = _render_quick_confirm_card(data)
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:qe:cat")
+async def quick_edit_cat_prompt(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    cats = data.get("all_cats") or await asyncio.to_thread(sheets_client.get_expense_categories)
+    await state.update_data(all_cats=cats)
+    await state.set_state(ExpenseFSM.quick_edit_cat)
+    kb = _build_categories_kb(cats, show_all=True, prefix="exp:qcat", back_cb="exp:qback")
+    await cb.message.edit_text("📂 Выберите нужную категорию:", reply_markup=kb)
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.quick_edit_cat, F.data.startswith("exp:qcat:"))
+async def quick_edit_cat_save(cb: CallbackQuery, state: FSMContext):
+    idx = int(cb.data.split(":")[-1])
+    data = await state.get_data()
+    cats = data.get("all_cats") or await asyncio.to_thread(sheets_client.get_expense_categories)
+    await state.update_data(category=cats[idx])
+    await state.set_state(ExpenseFSM.quick_confirm)
+    text, kb = _render_quick_confirm_card(await state.get_data())
+    await cb.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await cb.answer("Категория обновлена")
+
+
+@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:qe:pay")
+async def quick_edit_pay_prompt(cb: CallbackQuery, state: FSMContext):
+    await state.set_state(ExpenseFSM.quick_edit_pay)
+    rows = [[InlineKeyboardButton(text=pm, callback_data=f"exp:qpay:{i}")] for i, pm in enumerate(PAYMENT_METHODS)]
+    rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="exp:qback")])
+    await cb.message.edit_text("💳 Выберите способ оплаты:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.quick_edit_pay, F.data.startswith("exp:qpay:"))
+async def quick_edit_pay_save(cb: CallbackQuery, state: FSMContext):
+    pm = PAYMENT_METHODS[int(cb.data.split(":")[-1])]
+    await state.update_data(payment=pm, cc_card=None)
+    if pm == "Кредитная карта":
+        cards = await get_credit_cards()
+        if cards:
+            await state.set_state(ExpenseFSM.quick_edit_cc)
+            rows = [
+                [InlineKeyboardButton(text=f"💳 {c['name']} (ост. {fmt_rub(c['available'])} ₽)", callback_data=f"exp:qcc:{c['id']}")]
+                for c in cards
+            ]
+            rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="exp:qback")])
+            await cb.message.edit_text("💳 Выберите кредитную карту:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            await cb.answer()
+            return
+    await state.set_state(ExpenseFSM.quick_confirm)
+    text, kb = _render_quick_confirm_card(await state.get_data())
+    await cb.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.quick_edit_cc, F.data.startswith("exp:qcc:"))
+async def quick_edit_cc_save(cb: CallbackQuery, state: FSMContext):
+    card = await get_credit_card_by_id(int(cb.data.split(":")[-1]))
+    await state.update_data(payment="Кредитная карта", cc_card=card)
+    await state.set_state(ExpenseFSM.quick_confirm)
+    text, kb = _render_quick_confirm_card(await state.get_data())
+    await cb.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await cb.answer()
+
+
+# ================= ПОПОЛНЕНИЕ / ПОГАШЕНИЕ КРЕДИТКИ (ТЕКСТ И ГОЛОС) =================
+
+async def _open_cc_repay_flow(target_msg: Message, state: FSMContext, rep: dict, cards: list[dict], heard_text: str | None = None):
+    if not cards:
+        await target_msg.answer("У вас ещё не добавлены кредитные карты (смотрите «📊 Сводка бюджета → 💳 Кредитные карты»).")
+        return
+
+    card = rep["card"]
+    if not card and len(cards) == 1:
+        card = cards[0]
+
+    heard_line = f"🎙 <i>«{html.escape(heard_text)}»</i>\n\n" if heard_text else ""
+    amt = rep["amount"]
+    is_full = rep["is_full"]
+
+    if not card:
+        await state.set_state(ExpenseFSM.cc_repay_confirm)
+        await state.update_data(rep_amt=amt, rep_full=is_full, rep_min=rep["is_min_pay"])
+        rows = [
+            [InlineKeyboardButton(
+                text=f"💳 {c['name']} (долг {fmt_rub(c['spent'])} ₽)",
+                callback_data=f"exp:ccpick:{c['id']}",
+            )]
+            for c in cards
+        ]
+        rows.append(cancel_row())
+        amt_s = "весь долг" if is_full else f"<b>{fmt_rub(amt)} ₽</b>"
+        await target_msg.answer(
+            f"{heard_line}💳 <b>Пополнение / погашение кредитной карты</b>\n"
+            f"• Сумма: {amt_s}\n\nВыберите, какую карту пополнить:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+            parse_mode="HTML",
+        )
+        return
+
+    await _show_cc_repay_confirm(target_msg, state, card, amt, is_full, rep["is_min_pay"], heard_line=heard_line)
+
+
+async def _show_cc_repay_confirm(
+    target: Message | CallbackQuery,
+    state: FSMContext,
+    card: dict,
+    amt: float | None,
+    is_full: bool,
+    is_min_pay: bool,
+    heard_line: str = "",
+):
+    await state.set_state(ExpenseFSM.cc_repay_confirm)
+    await state.update_data(rep_card_id=card["id"], rep_amt=amt, rep_full=is_full, rep_min=is_min_pay)
+
+    pay_val = card["spent"] if is_full else float(amt or 0)
+    new_debt = max(0.0, card["spent"] - pay_val)
+    new_avail = card["credit_limit"] - new_debt
+    kind_lbl = "Минимальный платёж" if is_min_pay else ("Полное закрытие" if is_full else "Пополнение кредитки")
+
+    text = (
+        f"{heard_line}💳 <b>{kind_lbl}: {html.escape(card['name'])}</b>\n\n"
+        f"• Текущий долг: <b>{fmt_rub(card['spent'])} ₽</b>\n"
+        f"• К погашению: <b>{fmt_rub(pay_val)} ₽</b>\n"
+        f"• Останется долга: <b>{fmt_rub(new_debt)} ₽</b> (доступно: {fmt_rub(new_avail)} ₽)\n\n"
+        "<i>В лист «Траты» платёж не дублируется, чтобы не удваивать расходы.</i>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Подтвердить погашение", callback_data="exp:ccrep:ok")],
+        cancel_row(),
+    ])
+    if isinstance(target, CallbackQuery):
+        await target.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await target.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.callback_query(ExpenseFSM.cc_repay_confirm, F.data.startswith("exp:ccpick:"))
+async def cc_repay_pick_card_cb(cb: CallbackQuery, state: FSMContext):
+    card = await get_credit_card_by_id(int(cb.data.split(":")[-1]))
+    if not card:
+        await cb.answer("Карта не найдена.", show_alert=True)
+        return
+    data = await state.get_data()
+    await _show_cc_repay_confirm(cb, state, card, data.get("rep_amt"), bool(data.get("rep_full")), bool(data.get("rep_min")))
+    await cb.answer()
+
+
+@router.callback_query(ExpenseFSM.cc_repay_confirm, F.data == "exp:ccrep:ok")
+async def cc_repay_execute_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    card_id = data.get("rep_card_id")
+    repay_amt = None if data.get("rep_full") else data.get("rep_amt")
+    await state.clear()
+
+    upd_card, actual = await repay_credit_card(card_id, repay_amt)
+    if not upd_card:
+        await cb.answer("Карта не найдена.", show_alert=True)
+        return
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ Записать проценты / комиссию в «Траты»", callback_data=f"exp:ccint:{upd_card['id']}")],
+    ])
+    msg = (
+        f"✅ <b>Кредитная карта пополнена: {html.escape(upd_card['name'])}</b>\n"
+        f"• Погашено: <b>{fmt_rub(actual)} ₽</b>\n"
+        f"• Остаток долга: <b>{fmt_rub(upd_card['spent'])} ₽</b>\n"
+        f"• Доступно: <b>{fmt_rub(upd_card['available'])} ₽</b>"
+    )
+    await cb.message.edit_text(msg, reply_markup=kb, parse_mode="HTML")
+    await cb.answer("Погашение учтено!")
+    await notify_partner(bot, cb.from_user.id, msg)
+
+
+@router.callback_query(F.data.startswith("exp:ccint:"))
+async def cc_interest_prompt_cb(cb: CallbackQuery, state: FSMContext):
+    card = await get_credit_card_by_id(int(cb.data.split(":")[-1]))
+    if not card:
+        await cb.answer("Карта не найдена.", show_alert=True)
+        return
+    await state.set_state(ExpenseFSM.cc_repay_interest)
+    await state.update_data(int_card_name=card["name"])
+    await cb.message.answer(
+        f"💸 Введите сумму процентов / комиссии по <b>{html.escape(card['name'])}</b> (число, без ₽):",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[cancel_row()]),
+        parse_mode="HTML",
+    )
+    await cb.answer()
+
+
+@router.message(ExpenseFSM.cc_repay_interest)
+async def cc_interest_save_msg(message: Message, state: FSMContext, bot: Bot):
+    raw = (message.text or "").strip().replace(" ", "").replace(",", ".")
+    try:
+        val = float(raw)
+        if val <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите положительное число:")
+        return
+    data = await state.get_data()
+    card_name = data.get("int_card_name", "Кредитка")
+    amt_val = int(val) if val.is_integer() else round(val, 2)
+    cats = await asyncio.to_thread(sheets_client.get_expense_categories)
+    cat = "Прочее" if "Прочее" in cats else cats[-1]
+    await _save_expense_final(
+        message,
+        state,
+        bot,
+        {
+            "date": datetime.now().strftime("%d.%m.%Y"),
+            "category": cat,
+            "desc": f"Проценты / комиссия ({card_name})",
+            "amount": amt_val,
+            "payment": "Банковская карта",
+            "cc_card": None,
+        },
+        note="Проценты по кредитной карте",
+    )
+
+
+# ================= ОБЩИЙ ОБРАБОТЧИК БЫСТРОГО ТЕКСТА, ГОЛОСА И QR-ЧЕКОВ =================
+
+async def _handle_free_text_input(message: Message, state: FSMContext, raw_text: str, heard_text: str | None = None):
+    cards = await get_credit_cards()
+
+    # 1. Сначала проверяем пополнение / минимальный платёж кредитки
+    rep = parse_cc_repayment(raw_text, cards)
+    if rep:
+        await _open_cc_repay_flow(message, state, rep, cards, heard_text=heard_text)
+        return
+
+    # 2. Иначе разбираем как быструю трату
+    cats = await asyncio.to_thread(sheets_client.get_expense_categories)
+    mem_cat = await guess_category_from_memory(raw_text, cats)
+    parsed = parse_quick_expense_v2(raw_text, cats, cards, memory_category=mem_cat)
+    if not parsed:
+        if heard_text:
+            await message.answer(
+                f"🎙 Распознано: <i>«{html.escape(heard_text)}»</i>\n\n"
+                "Не удалось найти сумму и описание траты. Попробуйте, например:\n"
+                "<i>«продукты две триста т-банк»</i> или <i>«пополнить кредитку альфа пять тысяч»</i>.",
+                parse_mode="HTML",
+            )
+        return
+
+    parsed["all_cats"] = cats
+    await state.set_state(ExpenseFSM.quick_confirm)
+    await state.update_data(**parsed)
+    hdr = f"🎙 <i>«{html.escape(heard_text)}»</i>\n\n⚡ <b>Проверьте трату</b>" if heard_text else "⚡ <b>Проверьте трату перед записью</b>"
+    text, kb = _render_quick_confirm_card(parsed, header=hdr)
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(F.voice)
+async def voice_expense_handler(message: Message, state: FSMContext, bot: Bot):
+    if await state.get_state() is not None:
+        return
+
+    fd, ogg_path = tempfile.mkstemp(prefix="voice_", suffix=".ogg")
+    os.close(fd)
+    try:
+        steps = ["Скачиваю голосовое", "Распознаю русскую речь", "Анализирую сумму и карту"]
+        async with LiveLoader(message, "Обрабатываю голосовое", steps, action=ChatAction.TYPING) as ldr:
+            file = await bot.get_file(message.voice.file_id)
+            await bot.download_file(file.file_path, destination=ogg_path)
+            raw_speech = await transcribe_voice_ogg(ogg_path)
+            normalized = normalize_spoken_numbers(raw_speech)
+            await ldr.delete()
+    except Exception:
+        await message.answer("⚠️ Не удалось распознать голосовое сообщение. Попробуйте сказать чуть чётче или написать текстом.")
         return
     finally:
         if os.path.exists(ogg_path):
             os.remove(ogg_path)
 
-    norm_text = normalize_spoken_numbers(raw_text)
-    ok = await handle_quick_expense_text(status_msg, state, norm_text, recognized_quote=raw_text)
-    if not ok:
-        await status_msg.edit_text(
-            f"🎙 Распознано: <i>«{raw_text}»</i>\n\n"
-            "⚠️ Не услышал сумму. Назовите сумму числом (например: <i>«обед 450 альфа»</i>).",
-            parse_mode="HTML",
-        )
+    await _handle_free_text_input(message, state, normalized, heard_text=raw_speech)
 
 
-@router.message(F.text, ~F.text.startswith("/"), ~F.text.in_(MENU_BUTTONS))
-async def quick_expense(message: Message, state: FSMContext):
+@router.message(F.photo)
+async def qr_receipt_photo_handler(message: Message, state: FSMContext, bot: Bot):
     if await state.get_state() is not None:
         return
-    await handle_quick_expense_text(message, state, message.text.strip())
 
+    fd, img_path = tempfile.mkstemp(prefix="qr_", suffix=".jpg")
+    os.close(fd)
+    try:
+        steps = ["Загружаю фото чека", "Ищу QR-код ФНС", "Читаю сумму и дату"]
+        async with LiveLoader(message, "Сканирую чек", steps, action=ChatAction.TYPING) as ldr:
+            photo = message.photo[-1]
+            file = await bot.get_file(photo.file_id)
+            await bot.download_file(file.file_path, destination=img_path)
+            res = await decode_receipt_qr(img_path)
+            await ldr.delete()
+    finally:
+        if os.path.exists(img_path):
+            os.remove(img_path)
 
-@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:quick:save")
-async def quick_save(cb: CallbackQuery, state: FSMContext, bot: Bot):
-    data = await state.get_data()
-    if data.get("payment") == "Кредитная карта" and not data.get("cc_id"):
-        cards = await get_credit_cards()
-        if cards:
-            await cb.message.edit_text(
-                "💳 Выберите, с какой кредитной карты списать трату:",
-                reply_markup=get_credit_cards_kb(cards, prefix="exp:quick:pickcc_save"),
-            )
-            await cb.answer()
-            return
-
-    await save_expense_and_reply(cb, state, "", bot)
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.quick_confirm, F.data.startswith("exp:quick:setcc:"))
-async def quick_set_credit_card(cb: CallbackQuery, state: FSMContext):
-    card_id = int(cb.data.split(":")[-1])
-    card = await get_credit_card_by_id(card_id)
-    if not card:
-        await cb.answer("Карта не найдена.", show_alert=True)
+    if not res.get("ok"):
+        await message.answer("📷 QR-код кассового чека на фото не найден. Сфотографируйте код крупнее и ровнее.")
         return
-    await state.update_data(
-        cc_id=card["id"],
-        cc_name=card["name"],
-        cc_available=card["available"],
-    )
-    updated = await state.get_data()
+
+    caption = (message.caption or "").strip()
+    cats = await asyncio.to_thread(sheets_client.get_expense_categories)
     cards = await get_credit_cards()
-    await cb.message.edit_text(
-        render_quick_confirm_text(updated),
-        reply_markup=get_quick_confirm_kb(updated, cards),
-        parse_mode="HTML",
-    )
-    await cb.answer(f"Выбрана {card['name']}")
+    mem_cat = await guess_category_from_memory(caption, cats) if caption else None
+
+    if caption:
+        parsed = parse_quick_expense_v2(f"{caption} {res['amount']}", cats, cards, memory_category=mem_cat)
+    else:
+        parsed = None
+
+    data = {
+        "date": res["date"],
+        "category": parsed["category"] if parsed else ("Продукты питания" if "Продукты питания" in cats else cats[0]),
+        "desc": parsed["desc"] if parsed else "Покупка по чеку",
+        "amount": res["amount"],
+        "payment": parsed["payment"] if parsed else "Банковская карта",
+        "cc_card": parsed["cc_card"] if parsed else None,
+        "note": f"QR чек (ФД {res['fd']})" if res.get("fd") else "QR чек",
+        "all_cats": cats,
+    }
+    await state.set_state(ExpenseFSM.quick_confirm)
+    await state.update_data(**data)
+    text, kb = _render_quick_confirm_card(data, header="🧾 <b>Чек распознан по QR-коду</b>")
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")
 
 
-@router.callback_query(ExpenseFSM.quick_confirm, F.data.startswith("exp:quick:pickcc_save:"))
-async def quick_pick_cc_and_save(cb: CallbackQuery, state: FSMContext, bot: Bot):
-    card_id = int(cb.data.split(":")[-1])
-    card = await get_credit_card_by_id(card_id)
-    if not card:
-        await cb.answer("Карта не найдена.", show_alert=True)
+@router.message(F.text)
+async def quick_text_expense_handler(message: Message, state: FSMContext):
+    if await state.get_state() is not None:
         return
-    await state.update_data(
-        cc_id=card["id"],
-        cc_name=card["name"],
-        cc_available=card["available"],
-    )
-    await save_expense_and_reply(cb, state, "", bot)
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:quick:chcat")
-async def quick_change_category(cb: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    kb = get_categories_kb(data["categories"])
-    await cb.message.edit_text("📂 Выберите нужную категорию:", reply_markup=kb)
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.quick_confirm, F.data.startswith("exp:cat:"))
-async def quick_pick_category(cb: CallbackQuery, state: FSMContext):
-    idx = int(cb.data.split(":")[-1])
-    data = await state.get_data()
-    await state.update_data(category=data["categories"][idx])
-    updated = await state.get_data()
-    cards = await get_credit_cards()
-    await cb.message.edit_text(
-        render_quick_confirm_text(updated),
-        reply_markup=get_quick_confirm_kb(updated, cards),
-        parse_mode="HTML",
-    )
-    await cb.answer("Категория обновлена")
-
-
-@router.callback_query(ExpenseFSM.quick_confirm, F.data == "exp:quick:chpay")
-async def quick_change_payment(cb: CallbackQuery):
-    await cb.message.edit_text("💳 Выберите способ оплаты:", reply_markup=get_payment_kb())
-    await cb.answer()
-
-
-@router.callback_query(ExpenseFSM.quick_confirm, F.data.startswith("exp:pay:"))
-async def quick_pick_payment(cb: CallbackQuery, state: FSMContext):
-    idx = int(cb.data.split(":")[-1])
-    payment = PAYMENT_METHODS[idx]
-    await state.update_data(payment=payment, cc_id=None, cc_name=None, cc_available=None)
-    updated = await state.get_data()
-    cards = await get_credit_cards()
-    await cb.message.edit_text(
-        render_quick_confirm_text(updated),
-        reply_markup=get_quick_confirm_kb(updated, cards),
-        parse_mode="HTML",
-    )
-    await cb.answer("Способ оплаты обновлён")
+    await _handle_free_text_input(message, state, message.text or "")

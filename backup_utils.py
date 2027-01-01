@@ -8,11 +8,8 @@ import zipfile
 from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-from config import DATA_DIR
-_D = DATA_DIR if os.path.isabs(DATA_DIR) else os.path.join(BASE_DIR, DATA_DIR)
-os.makedirs(_D, exist_ok=True)
-DB_PATH = os.path.join(_D, "bot_data.db")
-STATE_PATH = os.path.join(_D, ".backup_state.json")
+DB_PATH = os.path.join(BASE_DIR, "bot_data.db")
+STATE_PATH = os.path.join(BASE_DIR, ".backup_state.json")
 SERVICE_PATH = "/etc/systemd/system/home_finance_bot.service"
 
 TRACKED_EXTS = (".py", ".env", ".json", ".txt", ".md")

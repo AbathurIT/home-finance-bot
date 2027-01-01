@@ -194,6 +194,7 @@ async def render_shopping_view(del_mode: bool = False) -> tuple[str, InlineKeybo
                 InlineKeyboardButton(text="⭐ Частые", callback_data="shp:freq"),
             ],
             [InlineKeyboardButton(text="💸 Записать чек в «Траты»", callback_data="shp:exp")],
+            [InlineKeyboardButton(text="🍳 Меню на неделю", callback_data="mnu:home")],
         ])
         return text, kb
 

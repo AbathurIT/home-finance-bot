@@ -1130,3 +1130,154 @@ async def check_db_cleanup(bot: Bot):
             logging.info(f"Ночная очистка БД выполнена: {stats}")
     except Exception as e:
         logging.error(f"Ошибка ночной очистки БД: {e}")
+
+
+async def check_morning_digest(bot: Bot):
+    """Каждую минуту проверяет персональное время утреннего дайджеста для каждого участника."""
+    from database import get_digest_setting, mark_digest_sent
+    from handlers.digest import build_daily_digest_text, build_digest_kb
+
+    now = datetime.now()
+    if not (5 <= now.hour <= 12):
+        return
+
+    today_iso = now.date().isoformat()
+    for uid in ALLOWED_USER_IDS:
+        try:
+            st = await get_digest_setting(uid)
+            if not st.get("enabled"):
+                continue
+            if st.get("last_sent_date") == today_iso:
+                continue
+            target_h = int(st.get("hour", 8))
+            target_m = int(st.get("minute", 30))
+            if (now.hour, now.minute) < (target_h, target_m):
+                continue
+
+            text = await build_daily_digest_text(uid)
+            kb = await build_digest_kb(uid)
+            await send_safe(bot, uid, text, reply_markup=kb)
+            await mark_digest_sent(uid, today_iso)
+        except Exception as e:
+            logging.warning(f"Ошибка отправки утреннего дайджеста ({uid}): {e}")
+
+
+async def check_home_to_reminders(bot: Bot):
+    """Раз в час (10:00–20:00) напоминает о бытовом ТО в день срока и об обновлении детских/семейных размеров."""
+    import html
+    from datetime import date
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from database import (
+        get_home_to_tasks,
+        is_home_to_alert_sent,
+        mark_home_to_alert_sent,
+        get_all_family_sizes,
+        mark_size_reminded,
+    )
+
+    now = datetime.now()
+    if not (10 <= now.hour <= 20):
+        return
+
+    today = now.date()
+
+    # 1. Бытовое ТО
+    tasks = await get_home_to_tasks(only_active=True)
+    for t in tasks:
+        try:
+            due = date.fromisoformat(t["next_due_date"])
+        except ValueError:
+            continue
+        days_left = (due - today).days
+        if days_left > 0:
+            continue
+        stage = "d0" if days_left == 0 else "exp"
+        akey = f"hto:{t['id']}:{t['next_due_date']}:{stage}"
+        if await is_home_to_alert_sent(akey):
+            continue
+
+        head = "🔧 <b>Пора выполнить бытовое ТО!</b>" if days_left == 0 else f"🔴 <b>Просрочено бытовое ТО ({abs(days_left)} дн.)!</b>"
+        msg = (
+            f"{head}\n\n"
+            f"{t['icon']} <b>{html.escape(t['title'])}</b>\n"
+            f"• Интервал: каждые {t['interval_days']} дн."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Сделано сегодня", callback_data=f"hto:done:{t['id']}"),
+            InlineKeyboardButton(text="🔧 Все ТО", callback_data="hto:menu"),
+        ]])
+        for uid in ALLOWED_USER_IDS:
+            await send_safe(bot, uid, msg, reply_markup=kb)
+        await mark_home_to_alert_sent(akey)
+
+    # 2. Напоминание обновить замеры семьи (если включено remind_days > 0)
+    sizes = await get_all_family_sizes()
+    for sz in sizes:
+        rem_d = int(sz.get("remind_days") or 0)
+        if rem_d <= 0:
+            continue
+        ref_iso = sz.get("last_reminded_at") or sz.get("updated_at")
+        if not ref_iso:
+            continue
+        try:
+            ref_dt = datetime.fromisoformat(ref_iso).date()
+        except ValueError:
+            continue
+        if (today - ref_dt).days < rem_d:
+            continue
+        msg = (
+            f"📏 <b>Пора обновить размеры: {html.escape(sz['profile'])}</b>\n\n"
+            f"Прошло уже более {rem_d} дн. с прошлого замера — проверьте рост, стопу и размеры одежды/обуви."
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="👕 Открыть размеры", callback_data="hinf:sizes"),
+        ]])
+        for uid in ALLOWED_USER_IDS:
+            await send_safe(bot, uid, msg, reply_markup=kb)
+        await mark_size_reminded(sz["profile"])
+
+
+async def check_warranty_reminders(bot: Bot):
+    """Раз в час (10:00–20:00) напоминает за 14 дней и в день окончания гарантии на технику."""
+    import html
+    from datetime import date
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from database import get_warranties, is_warranty_alert_sent, mark_warranty_alert_sent
+
+    now = datetime.now()
+    if not (10 <= now.hour <= 20):
+        return
+
+    today = now.date()
+    items = await get_warranties(only_active=True)
+    for w in items:
+        try:
+            exp = date.fromisoformat(w["expiry_date"])
+        except ValueError:
+            continue
+        days_left = (exp - today).days
+        if days_left == 0:
+            stage = "d0"
+            head = "🔴 <b>Сегодня истекает гарантия!</b>"
+        elif 1 <= days_left <= 14:
+            stage = "d14"
+            head = f"🟠 <b>Через {days_left} дн. истекает гарантия</b>"
+        else:
+            continue
+
+        akey = f"war:{w['id']}:{w['expiry_date']}:{stage}"
+        if await is_warranty_alert_sent(akey):
+            continue
+
+        msg = (
+            f"{head}\n\n"
+            f"🧾 <b>{html.escape(w['title'])}</b>\n"
+            f"• Действует до: <b>{exp.strftime('%d.%m.%Y')}</b>\n"
+            "<i>Проверьте, всё ли работает исправно — пока есть возможность обратиться по гарантии.</i>"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🧾 Карточка и чеки", callback_data=f"war:v:{w['id']}"),
+        ]])
+        for uid in ALLOWED_USER_IDS:
+            await send_safe(bot, uid, msg, reply_markup=kb)
+        await mark_warranty_alert_sent(akey)

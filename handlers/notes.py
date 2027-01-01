@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 
 from aiogram import Router, F, Bot
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
@@ -50,6 +51,14 @@ async def render_notes_menu(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton(text="🗓 События в календаре", callback_data="note:cal:list")],
         [InlineKeyboardButton(text="📑 Документы и сроки", callback_data="doc:menu")],
         [InlineKeyboardButton(text="🎂 Дни рождения", callback_data="bd:menu")],
+        [
+            InlineKeyboardButton(text="📌 Паспорт дома", callback_data="hinf:menu"),
+            InlineKeyboardButton(text="🔧 Бытовое ТО", callback_data="hto:menu"),
+        ],
+        [
+            InlineKeyboardButton(text="🧳 Чек-листы", callback_data="chk:menu"),
+            InlineKeyboardButton(text="🧾 Гарантии", callback_data="war:menu"),
+        ],
     ])
     text = (
         "📝 <b>Заметки и семейный календарь</b>\n\n"
@@ -69,6 +78,7 @@ async def cancel_note_flow(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
 
 
+@router.message(Command("notes"))
 @router.message(F.text == "📝 Заметки")
 async def open_notes_menu(message: Message, state: FSMContext):
     await state.clear()
@@ -109,7 +119,7 @@ async def todo_input_title(message: Message, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="👤 Только мне", callback_data="todo:who:me"),
-            InlineKeyboardButton(text="👨‍👩‍👧 Мне и жене (обоим)", callback_data="todo:who:both"),
+            InlineKeyboardButton(text="👨‍👩‍👧 Обоим (семье)", callback_data="todo:who:both"),
         ],
         cancel_btn(),
     ])
@@ -133,7 +143,7 @@ async def todo_save_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
         return
 
     note_id = await add_todo_note(title, cb.from_user.id, notify_both)
-    who_disp = "Мне и жене (обоим)" if notify_both else "Только мне"
+    who_disp = "Обоим (семье)" if notify_both else "Только мне"
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="✅ Выполнено", callback_data=f"todo:done:{note_id}"),
@@ -363,7 +373,7 @@ async def convert_cal_input_to_todo(cb: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="👤 Только мне", callback_data="todo:who:me"),
-            InlineKeyboardButton(text="👨‍👩‍👧 Мне и жене (обоим)", callback_data="todo:who:both"),
+            InlineKeyboardButton(text="👨‍👩‍👧 Обоим (семье)", callback_data="todo:who:both"),
         ],
         cancel_btn(),
     ])
@@ -481,12 +491,12 @@ async def create_and_save_calendar_event(
 
 # ================= БЫСТРЫЙ ВВОД В ЧАТ: "заметка ..." / "задача ..." / "напомни ..." =================
 
-@router.message(F.text.regexp(r"(?i)^(заметка|задача|напомни)\s+(.+)$"))
+@router.message(F.text.regexp(r"(?is)^(заметк[аи]|задач[аи]|напомн[иь]т?ь?)[:\s]+(.+)$"))
 async def quick_note_command(message: Message, state: FSMContext):
     if await state.get_state() is not None:
         return
 
-    m = re.match(r"(?i)^(заметка|задача|напомни)\s+(.+)$", message.text.strip())
+    m = re.match(r"(?is)^(заметк[аи]|задач[аи]|напомн[иь]т?ь?)[:\s]+(.+)$", (message.text or "").strip())
     if not m:
         return
 
@@ -494,8 +504,8 @@ async def quick_note_command(message: Message, state: FSMContext):
     body = m.group(2).strip()
     parsed = parse_freeform_event(body)
 
-    # Если явно распознали дату или время — открываем подтверждение события в календарь
-    if parsed["has_date"] or parsed["has_time"]:
+    # В Google Календарь уводим только для "напомни" или явной даты с описанием (слово "заметка" всегда создаёт заметку)
+    if keyword.startswith("напомн") and (parsed["has_date"] or parsed["has_time"]):
         if not parsed["title"]:
             await message.answer("Добавьте название события рядом с датой и временем.")
             return
@@ -518,7 +528,7 @@ async def quick_note_command(message: Message, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="👤 Только мне", callback_data="todo:who:me"),
-            InlineKeyboardButton(text="👨‍👩‍👧 Мне и жене (обоим)", callback_data="todo:who:both"),
+            InlineKeyboardButton(text="👨‍👩‍👧 Обоим (семье)", callback_data="todo:who:both"),
         ],
         cancel_btn(),
     ])
