@@ -1,228 +1,241 @@
-# Home Finance Bot
-
 <p align="center">
-  <img src="assets/banner.jpeg" alt="Home Finance Bot v0.3.0-beta banner" width="850" />
+  <b>🇷🇺 Русский</b> ·
+  <a href="README.en.md">🇬🇧 English</a> ·
+  <a href="README.de.md">🇩🇪 Deutsch</a> ·
+  <a href="README.zh.md">🇨🇳 中文</a>
 </p>
 
 <p align="center">
-  <a href="#русский">Русский</a> • <a href="#english">English</a>
+  <img src="assets/banner_v051.png" alt="Home Finance Bot v0.5.1-beta" width="100%">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11" />
-  <img src="https://img.shields.io/badge/aiogram-3.x-2CA5E0?style=flat-square&logo=telegram&logoColor=white" alt="aiogram 3" />
-  <img src="https://img.shields.io/badge/Docker-ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
-  <img src="https://img.shields.io/badge/Google-Sheets%20%26%20Calendar-34A853?style=flat-square&logo=google&logoColor=white" alt="Google API" />
-  <img src="https://img.shields.io/github/v/tag/AbathurIT/home-finance-bot?style=flat-square&label=version" alt="Version" />
-  <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" />
+  <img src="https://img.shields.io/badge/version-v0.5.1--beta-10b981?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/aiogram-3.x-2ca5e0?style=flat-square&logo=telegram&logoColor=white" alt="aiogram">
+  <img src="https://img.shields.io/badge/Docker-ready-2496ed?style=flat-square&logo=docker&logoColor=white" alt="Docker">
+  <img src="https://img.shields.io/badge/SQLite-WAL-003b57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL">
 </p>
 
----
+# Home Finance Bot (`v0.5.1-beta`)
 
-## Русский
+Семейный Telegram-бот для совместного ведения бюджета, планирования быта и синхронизации дел. Работает на связке **Telegram + Google Таблицы + Google Календарь + SQLite (WAL)** на вашем VPS.
 
-Self-hosted семейный Telegram-бот (`aiogram 3`, SQLite, Google Sheets API, Google Calendar API, `APScheduler`) с развёртыванием одной строкой через Docker.
+Бот полностью настраивается через **единый файл `.env`** — без правок в коде. Поддерживает работу для одного, двух и более участников семьи с мгновенными взаимными уведомлениями.
 
-**Идея проекта:** оставить **Google Таблицу** как наглядный дашборд с формулами, **Google Календарь** — как источник событий и дней рождения, **SQLite** — для локальных состояний, таймеров и дедупликации уведомлений, а **Telegram** сделать удобным интерфейсом для ввода данных «на ходу».
+## Что нового в `v0.5.1-beta`
 
-### Возможности
-
-- **Финансы и аналитика:** быстрый ввод трат текстом, голосом (`ffmpeg` + `SpeechRecognition`) и по QR-коду чека (`libzbar0` + `pyzbar`), учёт кредитных карт, лимиты категорий с предупреждениями на 80% и 100%, кольцевые и столбчатые графики (`matplotlib`), отчёты за неделю/месяц, закрытие месяца с выгрузкой CSV в «Архив трат» и поиск по текущим тратам и архиву.
-- **Быт и здоровье:** домашняя аптечка (остатки, сроки годности и срок после вскрытия, курсы приёма, поиск аналогов дома, чек-лист «в дорогу», архив чеков/рецептов и сводка/экспорт CSV для НДФЛ), общий список покупок, счётчики ЖКХ, реестр документов и сроков.
-- **Цели и календарь:** годовые цели (счётчик, недельный ритм, этапы проекта), календарь платежей (ипотека, кредиты, рассрочки, подписки) с отметкой оплаты, постоянные дни рождения в Google Календаре, заметки без даты с ежедневными напоминаниями и события в семейный календарь.
-- **Эксплуатация:** `/help`, `/status` (живой пинг Sheets/Calendar, целостность SQLite, диск, RAM, бэкапы), `/admin` (режим техработ, генерация стартового баннера и рассылка анонсов релизов), умные ночные бэкапы и автоочистка устаревших списков.
+* **Компактное меню `4 × 2` с хабами** — переработана нижняя клавиатура: основные действия доступны в 1 тап, а остальные разделы сгруппированы в хабы **«💰 Финансы»**, **«🏠 Дом и быт»** и **«🛒 Покупки и меню»**. Обновлён список быстрых `/`-команд.
+* **Умный парсер текста и голоса (кредитки и погашения)** — бот понимает свободные формулировки банков и карт (`кредитка т-банк`, `тинькофф`, `альфа-банк` и др.), а также команды пополнения и минимального платежа (`пополнить кредитку т-банк 15000`, `внести минимальный платёж альфа 6000`). Погашение уменьшает долг без дублирования в лист «Траты», при необходимости проценты записываются отдельной кнопкой.
+* **18 чистых категорий с иконками и Топ-8** — добавлены категории **«Уход и косметика»** и **«Питомцы»** (обновлён и публичный шаблон Google Таблицы); при вводе сначала показываются 8 самых частых категорий, остальные — под кнопкой «Все категории».
+* **Автопамять категорий** — бот запоминает, в какую категорию вы обычно записываете конкретные магазины и слова, и сам подставляет её при следующем быстром или голосовом вводе.
+* **Книга рецептов и меню на неделю (`/menu`)** — 15 базовых домашних рецептов в один клик, листалка с фильтрами по разделам, поиск по названию и продуктам (`рецепт борщ`), перенос ингредиентов в список покупок.
+* **Защита кода (`SecurityMiddleware` и `global_error_handler`)** — единый белый список (`ALLOWED_USER_IDS`) на все сообщения и кнопки, скользящий антифлуд (20 действий / 10 сек), лимит входящих файлов 15 МБ до скачивания в память и безопасный перехват ошибок без вывода технических деталей в чат.
+* **Правка на лету, живая загрузка и исправления `0.5.1`** — в карточке подтверждения траты можно сразу исправить сумму, категорию или способ оплаты; `LiveLoader` подключён к голосу, QR-чекам, `/today` и сводкам. Исправлены: запуск раздела «🎯 Цели на год» из хаба «Дом и быт», зависание `/today` при чтении Google Sheets, многострочный ввод заметок (`заметка` / `заметки` / `задача` / `задачи`) и распознавание новых категорий.
 
 <p align="center">
-  <img src="assets/bot-ui.jpeg" alt="Интерфейс бота и карточка траты" width="46%" />
-  <img src="assets/google-access.jpeg" alt="Настройка доступа в Google Таблице и Календаре" width="46%" />
+  <img src="assets/hubs_v051.png" alt="Хабы меню Home Finance Bot v0.5.1-beta" width="92%">
 </p>
 
----
+## Основные возможности
 
-### Шаг 0. Сервер (VPS) в Европе: что выбрать и как сэкономить
+### Финансы и бюджет
 
-Для бота на `aiogram 3` + SQLite + `ffmpeg` + `libzbar0` не нужен дорогой выделенный сервер — хватит небольшого VPS в Европе с **Ubuntu/Debian** и стабильным доступом к API Telegram и Google.
+* **Быстрый ввод трат:** одной строкой (`обед 550 кредитка`, `продукты 1850 сбп`, `барбершоп 1500`, `вчера кофе 320`), **голосовым сообщением** или **фото QR-кода чека** с правкой параметров перед записью и кнопкой `↩️ Отменить запись`.
+* **Учёт кредитных карт:** отслеживание доступного лимита, долга, списаний и погашений по каждой карте.
+* **Сводка бюджета и аналитика:** дневной лимит на остаток месяца, лимиты по категориям с алертами (80% / 100%), графики, еженедельные и ежемесячные итоги.
+* **Планирование:** зарплата, накопления, отпуск, календарь регулярных платежей (кредиты, ипотека, подписки) и согласование желаемых покупок.
+* **Поиск по истории:** мгновенный поиск по листам «Траты» и «Архив трат» (`поиск Озон`, `поиск 10.2026`).
 
-- **Рекомендуемый провайдер (партнёрская ссылка):** [HostVDS](https://hostvds.com/?affiliate_uuid=a2bd43bf-e804-4536-acc9-80e2351d285a) — одни из самых дешёвых тарифов для старта, почасовой/помесячный биллинг и быстрое разворачивание Docker-контейнеров без лишних сложностей.
-- **Наличие локаций в Европе:** перед оплатой проверьте доступность конкретного европейского узла в панели заказа (например, **Нидерланды / Амстердам**, **Франция / Париж**, **Финляндия / Хельсинки** — часть регионов у провайдеров может временно заканчиваться при создании нового VPS).
+### Быт, дом и здоровье
 
-| Вариант | Ориентир по характеристикам | Кому подходит | Плюсы и нюансы |
-| :--- | :--- | :--- | :--- |
-| **Минимальный (дешёвый)** | 1 vCPU, 1 ГБ RAM, 10–20 ГБ NVMe | 1–2 человека, базовый учёт и напоминания | Самый низкий чек; при сборке Docker-образа с `matplotlib` и `Pillow` обязательно проверьте наличие swap (1–2 ГБ) |
-| **Оптимальный (без проблем)** | 2 vCPU, 2–4 ГБ RAM, 20–40 ГБ NVMe | Семья + голос/QR + частые отчёты и бэкапы | Спокойно переносит `docker compose up -d --build`, не упирается в память при рендере графиков |
-| **Альтернативы в ЕС** | 2 vCPU / 4 ГБ RAM (например, бюджетные линейки EU у крупных хостеров) | Если нужный узел в конкретном ДЦ временно недоступен | Сравнивайте реальную доступность IPv4, трафик и стоимость продления, а не только промо-цену первого месяца |
+* **Утренний семейный дайджест (`/today`):** единая сводка дня (лимит бюджета, платежи, Google Календарь, задачи, привычки, меню, срочные документы и ТО) с персональной настройкой времени.
+* **Список покупок (`/buy`) и книга рецептов (`/menu`):** общий список с разбивкой по отделам, 15 базовых рецептов + база любимых блюд, поиск по продуктам, «случайный ужин» и перенос ингредиентов в покупки в один тап.
+* **Паспорт дома (`/home`) и размеры семьи (`/sizes`):** быстрая шпаргалка по договорам, лицевым счетам, расходникам и контактам (`инфо интернет`) + карточки размеров одежды и обуви с напоминанием об обновлении раз в 90 дней.
+* **Мелкое бытовое ТО (`/to`):** интервальные напоминания (фильтр воды, стиралка, посудомойка, робот-пылесос, кофемашина и др.) с пересчётом срока от фактической даты выполнения.
+* **Многоразовые чек-листы (`/pack`) и гарантии на технику (`/warranty`):** шаблоны сборов в поездку со сбросом галочек, учёт сроков гарантии со сканами чеков/талонов и напоминанием за 14 дней.
+* **Домашняя аптечка:** учёт остатков, сроков годности (включая срок после вскрытия), профили семьи, поиск аналогов (`аналог нурофен`), курсы приёма, сбор аптечки в отпуск и архив чеков/рецептов для налогового вычета (НДФЛ).
+* **Счётчики ЖКХ (`/meters`), заметки, календарь и цели:** передача показаний одной строкой, многострочные задачи/заметки без срока, события в семейный Google Календарь, реестр документов (`/docs`), постоянные дни рождения (`/birthdays`) и цели на год с ритм-привычками.
 
-> **Совет по эксплуатации:** берите ОС **Ubuntu 24.04 / Debian 12** (чистый образ без панелей), включите `ufw` (только SSH 22), задайте часовой пояс через `timedatectl set-timezone <Zone>` и держите локальные бэкапы БД в `./data`.
+### Администрирование, безопасность и надёжность
 
----
+<p align="center">
+  <img src="assets/architecture_v051.png" alt="Архитектура и SecurityMiddleware Home Finance Bot" width="92%">
+</p>
 
-### Шаг 1. Подготовка Google Таблицы (обязательный шаблон)
+* **Единый `SecurityMiddleware` и `global_error_handler`:** жёсткий белый список пользователей, антифлуд, ограничение размера файлов до 15 МБ и логирование исключений без падения процесса.
+* **Админ-панель (`/admin`):** режим техработ с блокировкой действий пользователей, настраиваемые оповещения, стартовый баннер с версией и рассылка анонсов релиза.
+* **Диагностика (`/status`):** пинг Google Sheets и Google Calendar, проверка целостности `bot_data.db`, RAM, диска, даты бэкапа и автоочистки.
+* **Умный ночной бэкап, автоочистка и WAL:** ежедневная отправка БД (или полного `.zip` при изменении кода) в заданный час, удаление устаревших временных списков и `WAL`-режим SQLite.
 
-Бот работает со структурой из **9 листов** и **не перезаписывает расчётные формулы** и сводные блоки:
-`Общие расходы`, `Зарплата`, `Подписки`, `Накопления`, `Отпуск`, `Рассрочки`, `Траты`, `Желаемые покупки`, `Архив трат`.
+## Полная пошаговая инструкция по установке
 
-1. Откройте [публичный шаблон **Home Finance — Шаблон**](https://docs.google.com/spreadsheets/d/1uewq2bMcTitLY90QgDUcAGPAckxC0x_THPQt6UmGxFA/edit?usp=sharing).
-2. Нажмите **«Файл → Создать копию»** и сохраните копию на свой Google Диск (доступ к оригиналу открыт только на просмотр).
-3. Скопируйте **ID вашей копии** из адресной строки браузера — это строка между `/d/` и `/edit`:
+### Шаг 1. Создайте Telegram-бота и узнайте свои Telegram ID
 
-```text
-https://docs.google.com/spreadsheets/d/ВОТ_ЭТОТ_ID/edit
-```
+1. Откройте [@BotFather](https://t.me/BotFather) в Telegram и отправьте `/newbot`.
+2. Придумайте имя и username бота (должен заканчиваться на `bot`).
+3. Скопируйте выданный **токен** (вида `1234567890:AAF...`) — он понадобится для `BOT_TOKEN`.
+4. Узнайте числовые Telegram ID всех участников семьи через [@userinfobot](https://t.me/userinfobot) или [@getmyid_bot](https://t.me/getmyid_bot) — они понадобятся для `ADMIN_IDS` и `FAMILY_MEMBERS`.
 
-*(В `.env` можно вставить как сам ID, так и полную ссылку — `config.py` автоматически извлечёт ID.)*
+### Шаг 2. Скопируйте шаблон Google Таблицы и настройте Google Cloud
 
-> **Важно:** не переименовывайте листы и не удаляйте формулы в расчётных столбцах (`Траты!I:K`, левая сводка в `Зарплата`, `Отпуск!G`, `Желаемые покупки!G` и `J`). Бот пишет только в разрешённые диапазоны журналов.
+1. Откройте публичный шаблон (уже обновлён под **18 категорий** версии `v0.5.1-beta`):
+   👉 **[Home Finance — Шаблон Google Таблицы](https://docs.google.com/spreadsheets/d/1uewq2bMcTitLY90QgDUcAGPAckxC0x_THPQt6UmGxFA/edit)** → **Файл → Создать копию**.
+2. Перейдите в [Google Cloud Console](https://console.cloud.google.com/) и создайте новый проект (например, `HomeFinanceBot`).
+3. В меню **APIs & Services → Library** найдите и включите два API:
+   * **Google Sheets API**
+   * **Google Calendar API**
+4. Перейдите в **IAM & Admin → Service Accounts** → нажмите **Create Service Account** → задайте имя (например, `finance-bot`) → **Create and Continue** → **Done**.
+5. Откройте созданный сервисный аккаунт → вкладка **Keys** → **Add Key → Create new key → JSON**.
+6. Скачанный файл переименуйте в `credentials.json` (его нужно будет загрузить в корень папки бота на сервере).
+7. Скопируйте **email сервисного аккаунта** (`client_email`, вида `finance-bot@project-id.iam.gserviceaccount.com`) и выдайте ему права **Редактора**:
+   * **В вашей копии Google Таблицы:** **Настройки доступа (Share)** → вставьте email сервисного аккаунта → роль **Редактор (Editor)**.
+   * **В Google Календаре:** откройте настройки семейного календаря → **Доступ для отдельных пользователей** → добавьте email сервисного аккаунта с правами **Внесение изменений в мероприятия**.
 
----
+### Шаг 3. Подготовьте VPS (Ubuntu / Debian)
 
-### Шаг 2. Настройка Google Cloud и доступов для бота
+> 💡 Для стабильного доступа к Telegram API и Google API без блокировок рекомендуется зарубежный VPS (например, в Европе — [HostVDS](https://hostvds.com/?affiliate_uuid=a2bd43bf-e804-4536-acc9-80e2351d285a) от $1/мес).
 
-Чтобы бот мог читать и записывать данные в вашу таблицу и календарь, создайте **Service Account** (привязывать платёжный аккаунт для базовых квот Sheets/Calendar API обычно не требуется):
-
-1. Перейдите в [Google Cloud Console](https://console.cloud.google.com/) и создайте новый проект (например, `HomeFinanceBot`).
-2. Откройте **APIs & Services → Library** и включите два API:
-   - **Google Sheets API**
-   - **Google Calendar API** *(если планируете использовать заметки и дни рождения в календаре)*
-3. Откройте **APIs & Services → Credentials → Create Credentials → Service Account**, задайте имя и создайте аккаунт.
-4. Перейдите в созданный аккаунт → вкладка **Keys → Add Key → Create new key → JSON**.
-5. Скачанный файл переименуйте в **`credentials.json`** — позже его нужно положить в корень папки `home-finance-bot/`.
-6. Откройте `credentials.json` любым текстовым редактором и скопируйте значение поля **`client_email`** (выглядит примерно так: `bot-name@project-id.iam.gserviceaccount.com`).
-7. **Выдайте доступ к своей копии Google Таблицы:**
-   - Нажмите **«Настройки доступа»** в правом верхнем углу вашей копии таблицы.
-   - Вставьте скопированный `client_email`, выберите роль **«Редактор»** (Editor), при необходимости снимите галочку уведомления и нажмите **«Отправить» / «Сохранить»**.
-8. **Выдайте доступ к Google Календарю (опционально):**
-   - Откройте [Google Календарь](https://calendar.google.com/) → наведите на нужный календарь слева → **⋮ → Настройки и общий доступ**.
-   - В блоке **«Доступ для отдельных пользователей»** добавьте тот же `client_email` с правом **«Внесение изменений в мероприятия»**.
-   - Прокрутите ниже до раздела **«Интеграция календаря»** и скопируйте **«Идентификатор календаря»** (обычно вида `...@group.calendar.google.com` или email) — это значение `GOOGLE_CALENDAR_ID` для `.env`.
-
----
-
-### Шаг 3. Токен Telegram-бота и ID участников
-
-1. Откройте `@BotFather` → `/newbot` → задайте имя и username → скопируйте **`BOT_TOKEN`**.
-2. Напишите `@userinfobot` со всех аккаунтов участников семьи, чтобы получить числовые Telegram ID (`ADMIN_IDS`, `FAMILY_MEMBERS`).
-
----
-
-### Шаг 4. Установка одной строкой (Ubuntu / Debian)
+Подключитесь к серверу по SSH и установите системные пакеты (Python 3.11+, `ffmpeg` для распознавания речи, `libzbar0` для QR-кодов чеков, `sqlite3` и `git`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AbathurIT/home-finance-bot/main/install.sh | bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y python3 python3-venv python3-pip ffmpeg libzbar0 sqlite3 git
 ```
 
-Установщик автоматически поставит Docker (если его нет), склонирует репозиторий, создаст папку `./data` для SQLite и бэкапов и подготовит `.env` из `.env.example`.
-
-После выполнения скрипта:
-1. Положите ваш **`credentials.json`** в папку `home-finance-bot/`.
-2. При необходимости проверьте и дозаполните `.env` (`nano home-finance-bot/.env`).
-3. Соберите образ, проверьте конфигурацию и запустите бота в фоне:
+*(Опционально) Выставьте нужный часовой пояс на сервере, чтобы время в логах и планировщике совпадало с вашим:*
 
 ```bash
-cd home-finance-bot
-docker compose up -d --build
-docker compose logs -f
+sudo timedatectl set-timezone Europe/Moscow
+timedatectl
 ```
 
-<p align="center">
-  <img src="assets/terminal-status.jpeg" alt="Проверка check_setup.py, docker compose ps и ответ на /status" width="850" />
-</p>
+### Шаг 4. Скачайте проект и установите зависимости
 
----
+```bash
+cd /root
+git clone https://github.com/AbathurIT/home-finance-bot.git home_finance_bot
+cd /root/home_finance_bot
 
-### Конфигурация (`.env`)
+python3 -m venv venv
+venv/bin/pip install --upgrade pip
+venv/bin/pip install -r requirements.txt
+```
 
-Все персональные настройки задаются **в одном файле `.env`** — код править не нужно:
+Загрузите файл `credentials.json` в `/root/home_finance_bot/credentials.json` (через `scp`, SFTP / FileZilla или `nano credentials.json`).
 
-| Переменная | Описание |
+### Шаг 5. Заполните единый файл конфигурации `.env`
+
+Скопируйте шаблон, заполните параметры и ограничьте права доступа к секретам:
+
+```bash
+cp .env.example .env
+nano .env
+chmod 600 .env credentials.json
+```
+
+| Переменная | Описание и пример |
 | :--- | :--- |
 | `BOT_TOKEN` | Токен от `@BotFather` |
-| `ADMIN_IDS` | Числовые Telegram ID администраторов (через запятую) |
-| `FAMILY_MEMBERS` | Участники в формате `ID:Имя,ID:Имя` |
-| `FAMILY_PROFILES` | Профили для аптечки/целей/документов: `Общее:👨‍👩‍👧,Участник 1:👨,Участник 2:👩` |
-| `SPREADSHEET_ID` | ID или полная ссылка на вашу копию Google Таблицы |
-| `GOOGLE_CALENDAR_ID` | ID или ссылка на Google Календарь *(можно оставить пустым)* |
-| `GOOGLE_CREDENTIALS_FILE` | Путь к JSON-ключу (по умолчанию `credentials.json`) |
-| `CREDIT_CARDS` | Карты и лимиты в формате `Название:Лимит,Название 2:Лимит` |
-| `TIMEZONE` | Часовой пояс (например, `Europe/Moscow`) |
-| `BACKUP_HOUR` | Час запуска ночного обслуживания и бэкапа (по умолчанию `3`) |
-| `DATA_DIR` | Каталог для SQLite и состояния бэкапов (в Docker — `/app/data`) |
+| `ADMIN_IDS` | ID администраторов через запятую (`111111111` или `111111111,222222222`). Доступ к `/admin`, бэкапам и баннеру |
+| `FAMILY_MEMBERS` | Участники в формате `ID:Имя` через запятую (`111111111:Муж (Иван),222222222:Жена (Анна)`) |
+| `FAMILY_PROFILES` | Профили для аптечки, целей, размеров и документов (`Общее:👨‍👩‍👧,Иван:👨,Анна:👩,Ребёнок:👧`) |
+| `SPREADSHEET_ID` | ID вашей копии Google Таблицы **или полная ссылка** на неё (бот сам извлечёт ID) |
+| `GOOGLE_CALENDAR_ID` | ID Google Календаря (`...group.calendar.google.com`) **или embed-ссылка** |
+| `GOOGLE_CREDENTIALS_FILE` | Путь к JSON-ключу сервисного аккаунта (по умолчанию `credentials.json`) |
+| `CREDIT_CARDS` | Стартовые кредитные карты при первом запуске (`Кредитка 1:100000,Кредитка 2:200000`) |
+| `APP_NAME` | Название бота на баннере и в `/status` (по умолчанию `Home Finance Bot`) |
+| `TIMEZONE` | Часовой пояс для Google Календаря (например, `Europe/Moscow`) |
+| `BACKUP_HOUR` | Час ночного бэкапа и очистки БД от `0` до `23` (по умолчанию `3`) |
 
----
+### Шаг 6. Первый тестовый запуск
 
-### Основные команды
-
-| Команда / формат | Описание |
-| :--- | :--- |
-| `/start` | Обновить главное меню и получить стартовый баннер |
-| `/help` | Интерактивная справка по всем модулям |
-| `/status` | Диагностика Google Sheets/Calendar, SQLite, диска, RAM и бэкапов |
-| `/admin` | Панель администратора: техработы, баннер, рассылка обновлений |
-| `обед 400 карта` / голос / фото QR | Быстрая запись траты с подтверждением и лимитами |
-| `поиск аптека` / `поиск 10.2026` | Поиск по текущим тратам и архиву |
-| `/buy` / `купить молоко хлеб` | Общий список покупок |
-| `/meters` / `/docs` / `/birthdays` | Счётчики ЖКХ, реестр документов и дни рождения |
-
----
-
-### Обновление и управление
-
-База SQLite (`./data/bot_data.db`) и состояние бэкапов вынесены в volume `./data`, поэтому при пересборке контейнера данные сохраняются.
+Проверьте синтаксис и запустите бота вручную, чтобы убедиться, что нет ошибок с ключами:
 
 ```bash
-# Обновление до последней версии
-cd home-finance-bot && git pull && docker compose up -d --build
-
-# Статус и логи
-docker compose ps
-docker compose logs -f
-
-# Перезапуск / остановка
-docker compose restart
-docker compose down
+cd /root/home_finance_bot
+venv/bin/python -m py_compile *.py handlers/*.py && echo "✅ Синтаксис ОК"
+venv/bin/python main.py
 ```
 
----
+1. В Telegram администратору должен прийти стартовый баннер `v0.5.1-beta`.
+2. Отправьте боту `/start`, затем `/status` — убедитесь, что напротив **Sheets**, **Calendar** и **SQLite** стоят зелёные галочки `✅`.
+3. Остановите тестовый запуск нажатием `Ctrl + C`.
 
-### Частые вопросы (FAQ)
+### Шаг 7. Запуск 24/7: `systemd` или Docker
 
-- **`APIError [403]: Google Sheets API has not been used`:** перейдите по ссылке из текста ошибки в Google Cloud Console, нажмите **Enable** и подождите 1–2 минуты.
-- **`PermissionError` при открытии таблицы:** проверьте, что `client_email` из `credentials.json` добавлен в **«Настройки доступа»** именно вашей копии таблицы с ролью **«Редактор»**.
-- **`APIError [-1]` / HTML вместо JSON:** убедитесь, что в `SPREADSHEET_ID` нет лишних символов, пробелов или кавычек.
-- **Где хранится база данных:** в папке `./data/bot_data.db` на хосте (внутри контейнера — `/app/data/bot_data.db`).
-- **Безопасность:** файлы `.env`, `credentials.json`, `data/` и `*.db*` исключены из Git через `.gitignore`.
-
----
-
-## English
-
-Self-hosted family Telegram bot (`aiogram 3`, SQLite, Google Sheets API, Google Calendar API, `APScheduler`) with a one-line Docker installer.
-
-### Quick Setup
-
-1. Rent a small European VPS (e.g. via [HostVDS](https://hostvds.com/?affiliate_uuid=a2bd43bf-e804-4536-acc9-80e2351d285a) — check regional availability before checkout) and open the [public **Home Finance — Template**](https://docs.google.com/spreadsheets/d/1uewq2bMcTitLY90QgDUcAGPAckxC0x_THPQt6UmGxFA/edit?usp=sharing), then click **File → Make a copy**.
-2. In **Google Cloud Console**, enable **Google Sheets API** and **Google Calendar API**, create a **Service Account**, download the JSON key as `credentials.json`, and copy its `client_email`.
-3. Share your copied spreadsheet (role: **Editor**) and target calendar (permission: **Make changes to events**) with that `client_email`.
-4. Run the installer on Ubuntu / Debian:
+#### Вариант А: `systemd` (классический запуск на VPS)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AbathurIT/home-finance-bot/main/install.sh | bash
+cat << 'EOF' > /etc/systemd/system/home_finance_bot.service
+[Unit]
+Description=Home Finance Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/home_finance_bot
+ExecStart=/root/home_finance_bot/venv/bin/python main.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now home_finance_bot
+sudo systemctl status home_finance_bot --no-pager
 ```
 
-5. Place `credentials.json` inside `home-finance-bot/`, review `.env`, and start the bot:
+#### Вариант Б: Docker Compose (быстрый запуск в контейнере)
 
 ```bash
-cd home-finance-bot
+cd /root/home_finance_bot
 docker compose up -d --build
-docker compose logs -f
 ```
 
-### Configuration & Security
+#### Полезные команды управления и обновления
 
-- All personal settings live in a single `.env` file (`BOT_TOKEN`, `ADMIN_IDS`, `FAMILY_MEMBERS`, `FAMILY_PROFILES`, `SPREADSHEET_ID`, `GOOGLE_CALENDAR_ID`, `CREDIT_CARDS`, `TIMEZONE`, `BACKUP_HOUR`, `DATA_DIR`). Both raw IDs and full Google URLs are supported.
-- Keep formula columns intact (`Траты!I:K`, left summary in `Зарплата`, `Отпуск!G`, `Желаемые покупки!G` & `J`).
-- Persistent data is stored in `./data/bot_data.db`. Secrets, keys, and databases are ignored via `.gitignore`.
-- **Update:** `git pull && docker compose up -d --build`.
+```bash
+# Перезапустить / остановить / логи (systemd)
+systemctl restart home_finance_bot
+systemctl stop home_finance_bot
+journalctl -u home_finance_bot -n 50 -f
 
-### License
+# Обновить до новой версии (Docker)
+cd /root/home_finance_bot && git pull && docker compose up -d --build
+```
 
-MIT License — see [LICENSE](LICENSE) for details.
+## Быстрые команды в Telegram
+
+| Команда / фраза | Назначение |
+| :--- | :--- |
+| `/start` | Главное меню `4 × 2` и стартовый баннер |
+| `/today` (`сводка дня`) | Утренний дайджест и настройка времени |
+| `/buy` (`купить ...`) | Общий список покупок |
+| `/menu` (`рецепт ...`, `блюдо ...`) | Книга рецептов, меню на неделю и база блюд |
+| `/home` (`инфо ...`) | Паспорт дома и быстрый поиск |
+| `/sizes` (`размеры`) | Размеры одежды и обуви семьи |
+| `/to` (`бытовое то`) | Мелкое бытовое ТО |
+| `/pack` (`чек-листы`) | Многоразовые чек-листы сборов |
+| `/warranty` (`гарантии`) | Гарантии на технику и фото чеков |
+| `/meters` (`показания ...`) | Показания счётчиков ЖКХ |
+| `/docs` (`документы`) | Реестр документов и сроков |
+| `/birthdays` (`др`) | Дни рождения и идеи подарков |
+| `/help` (`справка`) | Интерактивная шпаргалка по всем разделам |
+| `/status` (`статус`) | Диагностика систем, БД и бэкапов |
+| `/admin` (`админ`) | Панель администратора (только для `ADMIN_IDS`) |
+
+## Частые проблемы и решения
+
+* **Ошибка `403` / `404` при подключении к Google Sheets или Calendar:** проверьте, что в Google Cloud включены оба API и email сервисного аккаунта из `credentials.json` добавлен в доступ с правами **Редактора**.
+* **Не распознаются голосовые сообщения:** убедитесь, что установлен системный пакет `ffmpeg` (`ffmpeg -version`).
+* **Не сканируются QR-коды чеков:** убедитесь, что установлена библиотека `libzbar0` (`sudo apt install -y libzbar0`).
+* **Бот не отвечает пользователю:** проверьте, что его числовой Telegram ID указан в `FAMILY_MEMBERS` или `ADMIN_IDS` в `.env`, и перезапустите службу (`systemctl restart home_finance_bot`).
+
+## Стек технологий
+
+* **Python 3.11+** · `aiogram 3` · `APScheduler` · `aiosqlite` (WAL-режим)
+* **Google API:** `gspread` (Google Sheets) · `google-api-python-client` (Google Calendar)
+* **Медиа и утилиты:** `Pillow` (баннеры и графики) · `pyzbar` (QR-коды чеков) · `SpeechRecognition` + `ffmpeg` (голосовой ввод)
