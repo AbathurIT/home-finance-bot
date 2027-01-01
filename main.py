@@ -1,6 +1,8 @@
 import asyncio
 import logging
 from aiogram import Bot, Dispatcher, F
+from aiogram.types import ErrorEvent
+from middlewares import SecurityMiddleware
 from aiogram.types import BotCommand
 from aiogram.filters import CommandStart
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
@@ -60,6 +62,14 @@ logging.basicConfig(level=logging.INFO)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+_sec_mw = SecurityMiddleware()
+dp.message.outer_middleware(_sec_mw)
+dp.callback_query.outer_middleware(_sec_mw)
+
+@dp.error()
+async def global_error_handler(event: ErrorEvent):
+    logging.exception('Unhandled error: %s', event.exception)
+    return True
 
 
 def get_main_menu() -> ReplyKeyboardMarkup:

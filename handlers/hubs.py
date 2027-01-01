@@ -154,4 +154,4 @@ async def hub_dispatch_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await cb.message.answer(f"⚠️ Не удалось открыть раздел ({key}).")
     except Exception as e:
         logging.exception(f"Ошибка открытия хаб-раздела {key}: {e}")
-        await cb.message.answer(f"⚠️ Ошибка при открытии раздела <b>{key}</b>: <code>{type(e).__name__}: {e}</code>", parse_mode="HTML")
+        await cb.message.answer("⚠️ Не удалось открыть раздел. Подробности записаны в лог сервера.")
