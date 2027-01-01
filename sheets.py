@@ -375,7 +375,13 @@ class FinanceSheets:
         return payments
 
 
-sheets_client = FinanceSheets()
+import os as _os
+if _os.getenv("STORAGE_BACKEND", "sheets").strip().lower() == "postgres":
+    import db.pg_reports  # noqa: F401
+    from db.pg_ledger import PostgresLedger
+    sheets_client = PostgresLedger()
+else:
+    sheets_client = FinanceSheets()
 
 
 def _get_budget_summary(self) -> dict:

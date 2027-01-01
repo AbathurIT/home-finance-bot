@@ -1281,3 +1281,50 @@ async def check_warranty_reminders(bot: Bot):
         for uid in ALLOWED_USER_IDS:
             await send_safe(bot, uid, msg, reply_markup=kb)
         await mark_warranty_alert_sent(akey)
+
+
+async def check_credit_card_grace_reminders(bot: Bot):
+    """Напоминает о скором окончании грейс-периода кредитных карт (за 5, 2 и 0 дней)."""
+    from datetime import date as _d
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from config import ALLOWED_USER_IDS
+    from database import get_credit_cards, is_payment_reminder_sent, mark_payment_reminder_sent
+
+    cards = await get_credit_cards()
+    today = _d.today()
+    for c in cards:
+        due_iso = c.get("grace_due_date")
+        if not due_iso or float(c.get("spent") or 0) <= 0:
+            continue
+        try:
+            due_d = _d.fromisoformat(due_iso)
+        except Exception:
+            continue
+        days_left = (due_d - today).days
+        if days_left not in (5, 2, 0, -1):
+            continue
+        rkey = f"grace:{c['id']}:{due_iso}:d{days_left}"
+        if await is_payment_reminder_sent(rkey):
+            continue
+
+        g_amt = float(c.get("grace_amount") or 0) or float(c["spent"])
+        amt_str = f"{int(round(g_amt)):,}".replace(",", " ")
+        if days_left < 0:
+            head = f"🚨 <b>Просрочен грейс-период по карте «{c['name']}»!</b>"
+        elif days_left == 0:
+            head = f"🔥 <b>Сегодня последний день грейса по карте «{c['name']}»!</b>"
+        else:
+            head = f"⏳ <b>Грейс-период по карте «{c['name']}» через {days_left} дн.</b>"
+
+        text = (
+            f"{head}\n\n"
+            f"• Срок погашения: <b>{due_d.strftime('%d.%m.%Y')}</b>\n"
+            f"• Сумма без процентов: <b>{amt_str} ₽</b>\n"
+            f"• Общий долг карты: <b>{int(round(c['spent'])):,} ₽</b>".replace(",", " ")
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Погасить сейчас", callback_data=f"cc:repay:card:{c['id']}")]
+        ])
+        for uid in ALLOWED_USER_IDS:
+            await send_safe(bot, uid, text, reply_markup=kb)
+        await mark_payment_reminder_sent(rkey)

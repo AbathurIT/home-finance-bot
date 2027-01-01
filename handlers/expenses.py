@@ -27,6 +27,7 @@ from expense_parser import (
     parse_cc_repayment,
     parse_quick_expense_v2,
 )
+from currency import convert_to_rub
 from loader import LiveLoader
 from notifier import notify_partner
 from qr_utils import decode_receipt_qr
@@ -697,6 +698,20 @@ async def _handle_free_text_input(message: Message, state: FSMContext, raw_text:
                 parse_mode="HTML",
             )
         return
+
+    if parsed.get("currency") and parsed.get("orig_amount"):
+        conv = await convert_to_rub(parsed["orig_amount"], parsed["currency"])
+        if conv:
+            rub_amt, rate = conv
+            parsed["amount"] = int(round(rub_amt))
+            cur_note = f"{parsed['orig_amount']} {parsed['currency']} (курс {rate} ₽)"
+            parsed["note"] = f"{parsed['note']} · {cur_note}" if parsed.get("note") else cur_note
+        else:
+            await message.answer(
+                f"⚠️ Не удалось получить курс <b>{parsed['currency']}</b>. Попробуйте позже или введите сумму в рублях.",
+                parse_mode="HTML",
+            )
+            return
 
     parsed["all_cats"] = cats
     await state.set_state(ExpenseFSM.quick_confirm)

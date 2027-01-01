@@ -51,6 +51,8 @@ class CardFSM(StatesGroup):
     edit_spent = State()
     new_name = State()
     new_limit = State()
+    edit_grace_date = State()
+    edit_grace_amount = State()
 
 
 def fmt_rub(val: float) -> str:
@@ -88,7 +90,10 @@ def get_summary_kb(active_tab: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🎯 Лимиты категорий", callback_data="sum:limits"),
             InlineKeyboardButton(text="🔎 Поиск по тратам", callback_data="sum:search"),
         ],
-        [InlineKeyboardButton(text="🛡 Бэкап", callback_data="sum:backup")],
+        [
+            InlineKeyboardButton(text="📥 Импорт выписки", callback_data="imp:start"),
+            InlineKeyboardButton(text="🛡 Бэкап", callback_data="sum:backup"),
+        ],
         [InlineKeyboardButton(text="🔄 Обновить данные", callback_data=f"sum:view:{active_tab}")],
     ])
 
@@ -232,12 +237,26 @@ async def build_credit_cards_screen() -> tuple[str, InlineKeyboardMarkup]:
         lim = c["credit_limit"]
         used_pct = (c["spent"] / lim * 100) if lim > 0 else 0
         icon = "🔴" if used_pct >= 85 else ("🟡" if used_pct >= 50 else "🟢")
+        grace_line = None
+        if c.get("grace_due_date"):
+            from datetime import date as _d
+            try:
+                due_d = _d.fromisoformat(c["grace_due_date"])
+                days_left = (due_d - _d.today()).days
+                g_amt = float(c.get("grace_amount") or 0) or float(c["spent"])
+                g_icon = "🚨" if days_left < 0 else ("🔥" if days_left <= 2 else "⏳")
+                when = "ПРОСРОЧЕН!" if days_left < 0 else ("СЕГОДНЯ!" if days_left == 0 else f"через {days_left} дн.")
+                grace_line = f"   • {g_icon} Грейс до <b>{due_d.strftime('%d.%m')}</b> ({when}) — <b>{fmt_rub(g_amt)} ₽</b>"
+            except Exception:
+                pass
         lines.extend([
             f"{icon} <b>{c['name']}</b>",
             f"   • Доступно: <b>{fmt_rub(avail)} ₽</b> из {fmt_rub(lim)} ₽",
             f"   • К закрытию (долг): <b>{fmt_rub(c['spent'])} ₽</b>",
-            "",
         ])
+        if grace_line:
+            lines.append(grace_line)
+        lines.append("")
 
     lines.append(f"💰 <b>Всего к погашению по картам: {fmt_rub(total_debt)} ₽</b>")
 
@@ -605,6 +624,8 @@ async def cc_cfg_card_actions(cb: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📊 Изменить кредитный лимит", callback_data=f"cc:cfg:lim:{card_id}")],
         [InlineKeyboardButton(text="🧾 Задать текущий долг (потрачено)", callback_data=f"cc:cfg:spent:{card_id}")],
+        [InlineKeyboardButton(text="⏳ Настроить грейс-период", callback_data=f"cc:cfg:grace:{card_id}")],
+        *([[InlineKeyboardButton(text="🗑 Сбросить грейс-период", callback_data=f"cc:cfg:grace_clear:{card_id}")]] if card.get("grace_due_date") else []),
         [InlineKeyboardButton(text="◀️ Назад", callback_data="cc:cfg:menu")],
     ])
     await cb.message.edit_text(
@@ -1029,3 +1050,90 @@ async def send_monthly_default(cb: CallbackQuery):
 async def send_monthly_period(cb: CallbackQuery):
     _, _, y_s, m_s = cb.data.split(":", 3)
     await _reply_monthly_report(cb, int(y_s), int(m_s))
+
+@router.callback_query(F.data.startswith("cc:cfg:grace_clear:"))
+async def cc_cfg_grace_clear(cb: CallbackQuery, state: FSMContext):
+    card_id = int(cb.data.split(":")[-1])
+    await state.clear()
+    await update_credit_card_settings(card_id, clear_grace=True)
+    text, kb = await build_credit_cards_screen()
+    await cb.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await cb.answer("Грейс-период сброшен")
+
+
+@router.callback_query(F.data.startswith("cc:cfg:grace:"))
+async def cc_cfg_grace_date_prompt(cb: CallbackQuery, state: FSMContext):
+    card_id = int(cb.data.split(":")[-1])
+    await state.update_data(cc_card_id=card_id)
+    await state.set_state(CardFSM.edit_grace_date)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"cc:cfg:card:{card_id}")],
+    ])
+    await cb.message.edit_text(
+        "⏳ <b>Грейс-период (без процентов)</b>\n\n"
+        "Введите дату окончания льготного периода в формате <code>ДД.ММ</code> или <code>ДД.ММ.ГГГГ</code> "
+        "(например: <code>25.01</code>):",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+    await cb.answer()
+
+
+@router.message(CardFSM.edit_grace_date)
+async def cc_cfg_grace_date_save(message: Message, state: FSMContext):
+    from datetime import date as _d, datetime as _dt
+    raw = (message.text or "").strip()
+    due_d = None
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%d.%m"):
+        try:
+            parsed = _dt.strptime(raw, fmt).date()
+            if fmt == "%d.%m":
+                today = _d.today()
+                parsed = parsed.replace(year=today.year)
+                if parsed < today:
+                    parsed = parsed.replace(year=today.year + 1)
+            due_d = parsed
+            break
+        except ValueError:
+            continue
+    if not due_d:
+        await message.answer("Неверный формат даты. Введите, например, <code>25.01</code> или <code>25.01.2027</code>:", parse_mode="HTML")
+        return
+
+    data = await state.get_data()
+    await state.update_data(grace_due_date=due_d.isoformat())
+    await state.set_state(CardFSM.edit_grace_amount)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"cc:cfg:card:{data['cc_card_id']}")],
+    ])
+    await message.answer(
+        f"📅 Дата грейса: <b>{due_d.strftime('%d.%m.%Y')}</b>\n\n"
+        "Введите сумму к погашению без процентов (или <code>0</code>, чтобы использовать весь текущий долг карты):",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@router.message(CardFSM.edit_grace_amount)
+async def cc_cfg_grace_amount_save(message: Message, state: FSMContext):
+    raw = (message.text or "").strip().replace(" ", "").replace(",", ".")
+    if raw in ("-", "0", "весь", "все", "всё"):
+        val = 0.0
+    else:
+        try:
+            val = float(raw)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            await message.answer("Введите число (0 или больше):")
+            return
+
+    data = await state.get_data()
+    await state.clear()
+    await update_credit_card_settings(
+        data["cc_card_id"],
+        grace_due_date=data["grace_due_date"],
+        grace_amount=val,
+    )
+    text, kb = await build_credit_cards_screen()
+    await message.answer(text, reply_markup=kb, parse_mode="HTML")

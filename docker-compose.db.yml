@@ -1,0 +1,21 @@
+services:
+  domusflow-db:
+    image: postgres:16-alpine
+    container_name: domusflow-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: domusflow
+      POSTGRES_DB: domusflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - domusflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U domusflow -d domusflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  domusflow_pgdata:

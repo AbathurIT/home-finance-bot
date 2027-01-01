@@ -1,3 +1,4 @@
+from currency import extract_currency_amount
 import re
 from datetime import date, timedelta
 
@@ -257,10 +258,18 @@ def parse_quick_expense_v2(
         raw = re.sub(r"(?i)\bвчера\b", " ", raw)
     raw = re.sub(r"(?i)\bсегодня\b", " ", raw)
 
-    # Сумма
-    amt, rest = _extract_amount(raw)
-    if amt is None:
-        return None
+    # Сумма (сначала проверяем иностранную валюту: 5$, 40 aed, 120 eur)
+    orig_currency = None
+    orig_amount = None
+    cur_amt, cur_code, cur_rest = extract_currency_amount(raw)
+    if cur_amt is not None and cur_code:
+        amt, rest = cur_amt, cur_rest
+        orig_currency = cur_code
+        orig_amount = int(cur_amt) if float(cur_amt).is_integer() else round(float(cur_amt), 2)
+    else:
+        amt, rest = _extract_amount(raw)
+        if amt is None:
+            return None
 
     # Способ оплаты и кредитка
     payment, cc_card, rest = detect_payment_method(rest, cards)
@@ -293,4 +302,6 @@ def parse_quick_expense_v2(
         "amount": amt_val,
         "payment": payment,
         "cc_card": cc_card,
+        "currency": orig_currency,
+        "orig_amount": orig_amount,
     }

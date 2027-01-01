@@ -8,4 +8,8 @@ matplotlib==3.9.2
 SpeechRecognition==3.10.4
 pyzbar==0.1.9
 google-api-python-client==2.149.0
-Pillow
+pyzipper==0.4.0
+psycopg==3.3.11
+psycopg-binary==3.3.11
+psycopg-pool==3.3.4
+pypdf==7.4.2

@@ -91,7 +91,7 @@ HELP_TEXTS = {
         "• Отправьте фото QR-кода чека — сумма и дата определятся автоматически.\n\n"
         "<b>Поиск по листам «Траты» и «Архив трат»:</b>\n"
         "• <code>поиск Аптека</code> · <code>найти Озон</code>\n"
-        "• <code>поиск обед</code> · <code>поиск 10.2026</code>\n\n"
+        "• <code>поиск обед карта</code> · <code>поиск 10.2026</code>\n\n"
         "<b>Где искать остальное в меню:</b>\n"
         "• <b>📊 Сводка бюджета</b> — лимит на день, кредитки, графики, итоги недели и месяца, лимиты категорий и ручной бэкап.\n"
         "• <b>📅 Календарь платежей</b> — кредиты, ипотека, подписки, досрочное погашение и кнопка <b>💧 Счётчики (ЖКХ)</b>.\n"
@@ -269,6 +269,8 @@ def _fmt_iso_date(iso_str: str | None) -> str:
 
 
 def _check_sheets_sync() -> dict:
+    if hasattr(sheets_client, "health_check"):
+        return sheets_client.health_check()
     meta = sheets_client.spreadsheet.fetch_sheet_metadata(
         {"fields": "properties.title,sheets.properties.title"}
     )

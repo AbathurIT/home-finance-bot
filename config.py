@@ -84,8 +84,6 @@ GOOGLE_CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json
 TIMEZONE = os.getenv("TIMEZONE", "Europe/Moscow").strip()
 BACKUP_HOUR = int(os.getenv("BACKUP_HOUR", "3") or 3)
 APP_NAME = os.getenv("APP_NAME", "Home Finance Bot").strip()
-DATA_DIR = os.getenv("DATA_DIR", ".").strip() or "."
-os.makedirs(DATA_DIR, exist_ok=True)
 
 # === ПОЛЬЗОВАТЕЛИ И АДМИНЫ ===
 USERS = _parse_members(os.getenv("FAMILY_MEMBERS", ""))
@@ -124,7 +122,7 @@ FAMILY_PROFILES = _parse_profiles(os.getenv("FAMILY_PROFILES", "")) or [
 
 DEFAULT_CREDIT_CARDS = _parse_credit_cards(os.getenv("CREDIT_CARDS", "")) or [
     ("Кредитка 1", 100000.0),
-    ("Кредитка 2", 200000.0),
+    ("Кредитка 2", 230000.0),
 ]
 
 

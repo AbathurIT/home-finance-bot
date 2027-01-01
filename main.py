@@ -18,6 +18,7 @@ from scheduler import (
     check_wish_timers,
     check_payment_reminders,
     check_warranty_reminders,
+    check_credit_card_grace_reminders,
     check_home_to_reminders,
     check_birthday_reminders,
     check_db_cleanup,
@@ -57,6 +58,7 @@ from handlers.checklists import router as checklists_router
 from handlers.warranties import router as warranties_router
 from handlers.hubs import router as hubs_router
 from handlers.expenses import router as expenses_router
+from handlers.import_stmt import router as import_stmt_router
 
 logging.basicConfig(level=logging.INFO)
 
@@ -129,6 +131,7 @@ dp.include_router(maintenance_router)
 dp.include_router(checklists_router)
 dp.include_router(warranties_router)
 dp.include_router(hubs_router)
+dp.include_router(import_stmt_router)
 dp.include_router(expenses_router)  # Всегда последним из-за быстрого ввода текстом
 
 
@@ -140,6 +143,7 @@ async def main():
     scheduler.add_job(check_wish_timers, "interval", hours=1, args=[bot])
     scheduler.add_job(check_payment_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_warranty_reminders, "interval", hours=1, args=[bot])
+    scheduler.add_job(check_credit_card_grace_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_home_to_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_birthday_reminders, "interval", hours=1, args=[bot])
     scheduler.add_job(check_db_cleanup, "interval", hours=1, args=[bot])
